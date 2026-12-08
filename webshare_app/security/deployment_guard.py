@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import os
+
 from config import conf
 from security.auth import verify_password
 
 DEFAULT_ADMIN_PASSWORD = "1234"
 DEFAULT_GUEST_PASSWORD = "0000"
 _PUBLIC_BIND_HOSTS = frozenset({"0.0.0.0", "::", ""})
+
+# Escape hatch for hermetic tests and intentional local exposure:
+# WEBSHARE_ALLOW_DEFAULT_PUBLIC=1 skips the public+default refusal.
+ALLOW_DEFAULT_PUBLIC_ENV = "WEBSHARE_ALLOW_DEFAULT_PUBLIC"
 
 
 def uses_default_admin_password() -> bool:
@@ -73,3 +79,26 @@ def log_deployment_warnings(*, host: str | None = None) -> list[str]:
         )
         logger.add(message, level)
     return warnings
+
+
+def default_public_bind_refusal(host: str | None = None) -> str:
+    """Refuse to serve publicly with default credentials (GAP-04).
+
+    Returns the refusal message, or "" when serving may proceed. Tests and
+    intentional local exposure can opt out with
+    ``WEBSHARE_ALLOW_DEFAULT_PUBLIC=1``.
+    """
+    if str(os.environ.get(ALLOW_DEFAULT_PUBLIC_ENV, "") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return ""
+    if uses_default_credentials() and is_public_bind_host(host):
+        return (
+            "기본 비밀번호(Admin 1234 / Guest 0000)로는 공개 주소에 바인딩할 수 없습니다. "
+            "비밀번호를 변경한 뒤 다시 시작하세요. "
+            f"(테스트 목적인 경우 {ALLOW_DEFAULT_PUBLIC_ENV}=1 을 설정하세요.)"
+        )
+    return ""

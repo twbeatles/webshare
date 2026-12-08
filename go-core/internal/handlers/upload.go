@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -121,6 +122,9 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "files": results})
 }
 
+// errChunkHashMismatch marks a per-chunk hash rejection (GAP-02).
+var errChunkHashMismatch = errors.New("chunk hash mismatch")
+
 // chunkFail writes the {success:false, error} shape chunk routes use.
 func chunkFail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"success": false, "error": msg})
@@ -200,6 +204,11 @@ func (a *App) handleChunkInit(w http.ResponseWriter, r *http.Request) {
 		chunkFail(w, http.StatusBadRequest, "total_chunks is invalid for non-empty upload")
 		return
 	}
+	chunkHashes, herr := upload.ParseChunkHashes(data["chunk_hashes"], totalChunks)
+	if herr != nil {
+		chunkFail(w, http.StatusBadRequest, herr.Error())
+		return
+	}
 	pathStr, _ := data["path"].(string)
 	if ok, msg, code := a.Perms.EnsurePathAccess(pathStr, "write", role); !ok {
 		chunkFail(w, code, msg)
@@ -249,6 +258,7 @@ func (a *App) handleChunkInit(w http.ResponseWriter, r *http.Request) {
 		TotalSize:       totalSize,
 		ChunkSize:       chunkSize,
 		TotalChunks:     totalChunks,
+		ChunkHashes:     chunkHashes,
 		TargetDir:       targetDir,
 		TempDir:         tempDir,
 		Chunks:          map[int64]upload.ChunkEntry{},
@@ -265,6 +275,7 @@ func (a *App) handleChunkInit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true, "session_id": sessionID,
 		"chunk_size": chunkSize, "total_chunks": totalChunks,
+		"hash_check": chunkHashes != nil,
 	})
 }
 
@@ -374,6 +385,15 @@ func (a *App) handleChunkTransfer(w http.ResponseWriter, r *http.Request, sessio
 	}
 	chunkPath := filepath.Join(tempDir, "chunk_"+zeroPad5(index))
 	size, err := upload.SaveChunk(chunkReader, chunkPath, limit, remaining)
+	if err == nil {
+		usCheck := a.Uploads.Get(sessionID)
+		if usCheck != nil && index >= 0 && int(index) < len(usCheck.ChunkHashes) {
+			if !upload.VerifyChunkFile(chunkPath, usCheck.ChunkHashes[index]) {
+				os.Remove(chunkPath)
+				err = errChunkHashMismatch
+			}
+		}
+	}
 	if err != nil {
 		os.Remove(chunkPath)
 		a.Uploads.Update(sessionID, func(s *upload.Session) {
@@ -383,7 +403,12 @@ func (a *App) handleChunkTransfer(w http.ResponseWriter, r *http.Request, sessio
 			}
 		})
 		a.Uploads.Cleanup(sessionID, tempDir)
-		msg := "invalid chunk payload"
+		if err == errChunkHashMismatch {
+		// 해시 불일치는 해당 청크만 거부하고 세션은 유지해 재시도한다.
+		chunkFail(w, http.StatusBadRequest, "chunk hash mismatch")
+		return
+	}
+	msg := "invalid chunk payload"
 		switch {
 		case err == upload.ErrChunkTooLarge:
 			msg = "chunk size exceeds declared chunk_size"
@@ -484,6 +509,21 @@ func (a *App) handleChunkComplete(w http.ResponseWriter, r *http.Request, sessio
 		cleanupFail(http.StatusBadRequest,
 			"uploaded size mismatch (expected="+itoa(int(totalSize))+", uploaded="+itoa(int(uploaded))+")")
 		return
+	}
+	// 해시가 선언된 세션은 병합 전 전수 재검증한다 (GAP-02).
+	if len(us.ChunkHashes) > 0 {
+		hashOK := true
+		for _, idx := range indexes {
+			if int(idx) < 0 || int(idx) >= len(us.ChunkHashes) ||
+				!upload.VerifyChunkFile(chunks[idx].Path, us.ChunkHashes[idx]) {
+				hashOK = false
+				break
+			}
+		}
+		if !hashOK {
+			cleanupFail(http.StatusBadRequest, "chunk hash mismatch")
+			return
+		}
 	}
 	targetPath := filepath.Join(targetDir, filename)
 	relTarget, err := filepath.Rel(a.conf().Folder, targetPath)

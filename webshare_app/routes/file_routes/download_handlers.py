@@ -93,6 +93,18 @@ def download(filepath):
         if not allowed:
             return jsonify({"error": limit_msg}), 429
 
+        # 서빙 직전 재검증: 검사와 전송 사이의 교체(TOCTOU)를 좁힌다
+        # (ISSUE-005). 실패 시 예약을 롤백하고 전송하지 않는다.
+        revalid, recheck_path, _recheck_error = validate_path(base_dir, filepath)
+        if (
+            not revalid
+            or recheck_path != full_path
+            or not os.path.isfile(recheck_path)
+        ):
+            rollback_download_quota(quota_reservation)
+            logger.add(f"다운로드 재검증 실패(경로 변경 감지): {filepath}", "WARN")
+            return jsonify({"error": "파일을 찾을 수 없습니다"}), 404
+
         # 감사 로그
         log_audit(
             session.get("role", "guest"),

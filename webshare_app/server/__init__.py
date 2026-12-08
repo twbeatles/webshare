@@ -57,13 +57,22 @@ def _start_python_thread(use_https, wait_ready, timeout):
     return True
 
 
-# ISSUE-002: the Go core has no TLS listener, so serving plain HTTP while
-# session cookies carry the Secure flag would silently break logins. Refuse
-# the combination instead of degrading to insecure HTTP.
+# GAP-01: the Go core serves TLS when the supervisor hands it a certificate
+# pair. Without one, serving plain HTTP while session cookies carry the
+# Secure flag would silently break logins — refuse instead of degrading.
 GO_HTTPS_BLOCKED = (
-    "Go 백엔드는 HTTPS를 지원하지 않습니다. "
+    "Go 백엔드 HTTPS에 필요한 인증서를 준비할 수 없습니다. "
     "설정에서 HTTPS를 끄거나 WEBSHARE_SERVER_BACKEND=python 으로 실행하세요."
 )
+
+
+def _go_tls_pair(wants_https: bool) -> tuple[str, str]:
+    """Return (cert, key) for the Go child, or ("", "") for plain HTTP."""
+    if not wants_https:
+        return "", ""
+    from .tls_cert import ensure_self_signed_cert
+
+    return ensure_self_signed_cert()
 
 
 def start_server(use_https=False, wait_ready=False, timeout=5.0):
@@ -74,24 +83,39 @@ def start_server(use_https=False, wait_ready=False, timeout=5.0):
     ``python`` legacy fallback); no caller branches on the backend.
     When Go fails to start, the Python backend starts instead (§58 rollback:
     no config/data/frontend conversion needed).
-    The Go backend binds ``conf.display_host`` (ISSUE-001) and refuses
-    ``use_https`` (ISSUE-002, see GO_HTTPS_BLOCKED).
+    The Go backend binds ``conf.display_host`` (ISSUE-001) and serves TLS
+    with the supervisor-managed certificate when ``use_https`` is set
+    (GAP-01); without a certificate the combination is refused loudly.
     """
     global server_thread, _server_startup_error
-    if _use_go_backend():
-        from config import conf
-        from utils.log_manager import logger
+    from config import conf
+    from utils.log_manager import logger
+    from webshare_app.security.deployment_guard import default_public_bind_refusal
 
-        if use_https or bool(conf.get("use_https", False)):
-            logger.add(f"Go 백엔드 시작 거부: {GO_HTTPS_BLOCKED}", "ERROR")
-            _server_startup_error = GO_HTTPS_BLOCKED
-            return False
+    refusal = default_public_bind_refusal()
+    if refusal:
+        logger.add(f"서버 시작 거부: {refusal}", "ERROR")
+        _server_startup_error = refusal
+        return False
+
+    if _use_go_backend():
+        wants_https = bool(use_https or conf.get("use_https", False))
+        tls_cert, tls_key = "", ""
+        if wants_https:
+            try:
+                tls_cert, tls_key = _go_tls_pair(True)
+            except Exception as exc:
+                logger.add(f"Go 백엔드 시작 거부: {exc}", "ERROR")
+                _server_startup_error = str(exc) or GO_HTTPS_BLOCKED
+                return False
         display_host = str(conf.get("display_host", "0.0.0.0") or "0.0.0.0")
         go = _go_singleton()
         ok = go.start(
             host=display_host,
             port=int(conf.get("port", 5000)),
             timeout=timeout if wait_ready else 15.0,
+            tls_cert=tls_cert,
+            tls_key=tls_key,
         )
         if ok:
             _server_startup_error = ""
@@ -141,7 +165,8 @@ def get_server_bind_info():
     if go is not None and go.is_alive():
         host = go.bound_host or str(conf.get("display_host", "0.0.0.0"))
         port = go.bound_port or int(conf.get("port", 5000))
-        return {"backend": "go", "host": host, "port": port, "proto": "http"}
+        proto = "https" if getattr(go, "_tls_active", False) else "http"
+        return {"backend": "go", "host": host, "port": port, "proto": proto}
     if server_thread is not None and server_thread.is_alive():
         return {
             "backend": "python",

@@ -7,6 +7,7 @@ from flask import jsonify, request
 
 from config import upload_session_lock
 from security.auth import login_required
+from utils.log_manager import logger
 from utils.request_policy import ensure_mutation_allowed
 from webshare_app.services.upload_service import (
     MAX_CHUNK_SIZE,
@@ -16,6 +17,7 @@ from webshare_app.services.upload_service import (
     _get_upload_owner_context,
     _is_upload_session_owner,
     _save_chunk_with_limits,
+    verify_chunk_file,
 )
 
 from ._common import upload_bp
@@ -104,6 +106,12 @@ def upload_chunk(session_id):
     max_total_remaining = max(0, declared_total_size - already_accounted)
 
     chunk_path = os.path.join(temp_dir, f"chunk_{chunk_index:05d}")
+    expected_hash = None
+    with upload_session_lock:
+        live = UPLOAD_SESSIONS.get(session_id)
+        declared_hashes = list(live.get("chunk_hashes") or []) if live else []
+        if declared_hashes and 0 <= chunk_index < len(declared_hashes):
+            expected_hash = declared_hashes[chunk_index]
     try:
         chunk_size = _save_chunk_with_limits(
             chunk_file=chunk_file,
@@ -111,12 +119,24 @@ def upload_chunk(session_id):
             max_chunk_size=chunk_size_limit,
             max_total_remaining=max_total_remaining,
         )
+        if expected_hash is not None and not verify_chunk_file(
+            chunk_path, expected_hash
+        ):
+            raise ValueError("chunk hash mismatch")
     except ValueError as exc:
         try:
             if os.path.exists(chunk_path):
                 os.remove(chunk_path)
         except Exception:
             pass
+        known_error = str(exc)
+        if known_error == "chunk hash mismatch":
+            # 해시 불일치는 해당 청크만 거부하고 세션은 유지해 재시도한다.
+            logger.add(
+                f"Chunk hash mismatch: session={session_id} index={chunk_index}",
+                "WARN",
+            )
+            return jsonify({"success": False, "error": "chunk hash mismatch"}), 400
         with upload_session_lock:
             current = UPLOAD_SESSIONS.get(session_id)
             if current:
@@ -124,7 +144,6 @@ def upload_chunk(session_id):
                     current.get("rejected_bytes", 0) or 0
                 ) + max(0, max_total_remaining + 1)
         _cleanup_upload_session(session_id, temp_dir=temp_dir)
-        known_error = str(exc)
         if known_error == "chunk size exceeds declared chunk_size":
             message = "chunk size exceeds declared chunk_size"
         elif known_error == "uploaded bytes exceed declared total_size":

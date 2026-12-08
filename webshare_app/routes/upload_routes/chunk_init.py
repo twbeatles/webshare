@@ -25,6 +25,7 @@ from webshare_app.services.upload_service import (
     _cleanup_expired_upload_sessions_locked,
     _get_owner_upload_pressure,
     _get_upload_owner_context,
+    normalize_chunk_hashes,
     release_upload_disk_space,
     reserve_upload_disk_space,
 )
@@ -50,6 +51,7 @@ def init_chunk_upload():
     path = data.get("path", "")
     chunk_size = data.get("chunk_size", DEFAULT_CHUNK_SIZE)
     total_chunks = data.get("total_chunks")
+    raw_chunk_hashes = data.get("chunk_hashes")
 
     if not filename:
         return jsonify({"success": False, "error": "filename is required"}), 400
@@ -105,6 +107,11 @@ def init_chunk_upload():
             {"success": False, "error": "total_chunks is invalid for non-empty upload"}
         ), 400
 
+    try:
+        chunk_hashes = normalize_chunk_hashes(raw_chunk_hashes, total_chunks)
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+
     ok, message, status_code = ensure_path_access(path, "write", role=role)
     if not ok:
         return jsonify({"success": False, "error": message}), status_code
@@ -159,6 +166,7 @@ def init_chunk_upload():
             "total_size": total_size,
             "chunk_size": chunk_size,
             "total_chunks": total_chunks,
+            "chunk_hashes": chunk_hashes,
             "target_dir": target_dir,
             "temp_dir": temp_dir,
             "chunks": {},
@@ -186,5 +194,6 @@ def init_chunk_upload():
             "session_id": session_id,
             "chunk_size": chunk_size,
             "total_chunks": total_chunks,
+            "hash_check": chunk_hashes is not None,
         }
     )

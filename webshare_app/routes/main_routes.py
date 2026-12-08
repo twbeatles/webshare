@@ -271,16 +271,22 @@ def set_language_post():
 
 @main_bp.route("/set_language/<lang>")
 def set_language_legacy(lang):
-    """레거시 언어 변경 API (GET, 호환 래퍼)"""
-    response = _set_language_session(lang)
-    if isinstance(response, tuple):
-        payload, status = response
-        payload.headers["Deprecation"] = "true"
-        payload.headers["Sunset"] = "2026-08-31"
-        return payload, status
+    """종료된 레거시 언어 변경 API (GET).
+
+    Sunset(2026-08-31)이 경과했으므로 410 Gone을 반환한다 (ISSUE-007).
+    상태 변경 GET이었으므로 CSRF 면제였으나, 현행 표준은
+    POST /set_language 이다.
+    """
+    logger.add(
+        f"종료된 언어 변경 API 호출: /set_language/{lang} ({get_real_ip()})", "WARN"
+    )
+    response = jsonify(
+        {
+            "success": False,
+            "error": "이 API는 종료되었습니다. POST /set_language 를 사용하세요.",
+        }
+    )
+    response.status_code = 410
     response.headers["Deprecation"] = "true"
     response.headers["Sunset"] = "2026-08-31"
-    logger.add(
-        f"Deprecated 언어 변경 API 호출: /set_language/{lang} ({get_real_ip()})", "WARN"
-    )
     return response

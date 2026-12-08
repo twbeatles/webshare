@@ -5,9 +5,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
+
+// canonicalPermissionKey mirrors Python's _canonical_permission_key
+// (audit ISSUE-002): on case-insensitive filesystems (Windows) permission
+// keys are compared in a canonical case so "Secret" and "SECRET" resolve to
+// the same rule. On case-sensitive systems the path is unchanged.
+func canonicalPermissionKey(path string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
+}
 
 // Folder-permission engine (parity with webshare_app/security/permissions.py
 // and the mutation/capability helpers in utils/request_policy.py).
@@ -79,7 +91,7 @@ func NormalizePermissionPath(root, path string) (string, error) {
 	if ok, _, _ := ValidatePath(root, normalized); !ok {
 		return "", errors.New("invalid permission path")
 	}
-	return normalized, nil
+	return canonicalPermissionKey(normalized), nil
 }
 
 // NormalizePermissionUsers mirrors normalize_permission_users (dedup preserving order).
@@ -148,7 +160,7 @@ func (s *Store) Check(path, user, action string) bool {
 	if !validAction(action) {
 		return false
 	}
-	normalized := strings.Trim(strings.ReplaceAll(path, "\\", "/"), "/")
+	normalized := canonicalPermissionKey(strings.Trim(strings.ReplaceAll(path, "\\", "/"), "/"))
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	current := ""

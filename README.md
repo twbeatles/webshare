@@ -127,7 +127,7 @@ flowchart TB
         CloudSync["☁️ Google Drive 클라우드 백업"]
     end
 
-    Clients ===>|HTTP (HTTPS는 Python 백엔드 전용)| GoCore
+    Clients ===>|HTTP/HTTPS (Go는 감독자 발급 자체서명 인증서로 TLS 제공)| GoCore
     Clients -.->|폴백 시 라우팅| PyCore
 
     GoCore --> Disk & Trash & MetaJSON
@@ -315,7 +315,8 @@ PySide6로 제작된 프리미엄 다크 테마 GUI 프로그램으로 모든 �
 - **공유 폴더 선택**: 원하는 드라이브나 폴더를 자유롭게 탐색기로 지정
 - **네트워크 바인딩**: 로컬 전용(`127.0.0.1`), LAN 전체(`0.0.0.0`), 포트 번호(기본 `5000`) 변경
 - **보안 비밀번호**: 관리자/게스트 비밀번호를 안전하게 단방향 해시로 저장
-- **HTTPS 보안 통신**: Ad-hoc 자체 서명 인증서 기반 SSL 암호화 통신 활성화 (Python 백엔드 전용 — Go 기본 백엔드에서는 HTTPS 설정 시 서버가 시작되지 않고 안내 오류가 표시됩니다)
+- **HTTPS 보안 통신**: 자체 서명 인증서 기반 SSL 암호화 통신 활성화 (Python 백엔드는 Ad-hoc 인증서, Go 기본 백엔드는 감독자가 앱 설정 디렉터리에 발급·관리하는 자체 서명 인증서(`tls_cert.pem`/`tls_key.pem`)로 TLS 제공. 인증서 준비 실패 시에만 서버 시작이 거부됩니다)
+- **기본 비밀번호 공개 바인드 차단**: 기본 비밀번호(`1234`/`0000`) 상태로 공개 주소(`0.0.0.0`)에 바인딩하면 서버 시작이 거부됩니다. 비밀번호를 변경하거나 테스트 목적인 경우 `WEBSHARE_ALLOW_DEFAULT_PUBLIC=1`을 설정하세요 (Docker 포함)
 - **트레이 & 자동 실행**: 최소화(`_`) 또는 닫기(`X`) 시 트레이 최소화, Windows 로그인 시 자동 실행 (현재 사용자 시작 프로그램 레지스트리에 등록, Windows 전용)
 
 ### 3. 로그 탭 & 원클릭 안전 자동 업데이트
@@ -512,7 +513,12 @@ python main.py --smoke
 
 <details>
 <summary><b>Q1-2. HTTPS를 켰는데 Go 백엔드에서 서버가 시작되지 않아요.</b></summary>
-Go 코어에는 TLS 리스너가 없어 HTTPS 조합이 차단됩니다. 그대로 실행하면 평문 HTTP에 Secure 쿠키가 붙어 로그인이 깨지기 때문입니다. HTTPS가 필요하면 `WEBSHARE_SERVER_BACKEND=python`으로 실행하거나 설정에서 HTTPS를 꺼세요.
+Go 백엔드는 감독자가 발급한 자체 서명 인증서로 TLS를 제공합니다. "인증서 준비 실패"로 시작이 거부된다면 `cryptography` 패키지 설치 상태를 확인하세요. 인증서 없이 평문 HTTP로 강등 실행하는 것은 Secure 쿠키 문제로 지원하지 않으며, 대안으로 `WEBSHARE_SERVER_BACKEND=python` 실행도 가능합니다.
+</details>
+
+<details>
+<summary><b>Q1-3. 로그인 무차별 대입 공격이 걱정돼요. 어떻게 보호되나요?</b></summary>
+로그인·공유 비밀번호·WebDAV 인증에는 IP별 시도 제한과 차단이 내장되어 있습니다(로그인 차단 시 즉시 디스크에 persist). 비밀번호 검증은 의도적으로 무거운 해시(PBKDF2, 시도당 약 0.2초)를 사용하므로 단일 출처의 대량 시도는 CPU보다 먼저 차단됩니다. 분산 출처까지 대비하려면 역방향 프록시(Nginx/Caddy)에서 `/`·`/share/*` 경로에 rate-limit를 설정하고, `trusted_proxies`·`trusted_hops` 설정으로 실제 클라이언트 IP가 전달되도록 하세요.
 </details>
 
 <details>

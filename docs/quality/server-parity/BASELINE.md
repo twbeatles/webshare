@@ -23,8 +23,11 @@
   favorites/memo/bookmarks, audit, disk, WebDAV? no -- Go has NO
   `/preview/`, `/stream/`, browse HTML, `/healthz`, `/readyz`.
   Logged-out `GET /` is 401 JSON; anonymous browser downloads 302.
-- Refusals (by design, tested): Go + HTTPS (`GO_HTTPS_BLOCKED`),
-  `start_server(use_https=True)` with Go backend returns False.
+- TLS (GAP-01, implemented): Go serves HTTPS when the supervisor passes
+  `--tls-cert/--tls-key` (`webshare_app/server/tls_cert.py` mints a
+  self-signed pair); without a pair, `start_server(use_https=True)` with
+  the Go backend returns False (`GO_HTTPS_BLOCKED`). Refusals (by design,
+  tested): Go + HTTPS without a certificate.
 
 ## Existing coverage (not duplicated)
 

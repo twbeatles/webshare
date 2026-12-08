@@ -1,6 +1,8 @@
 """Chunk upload session state and helpers."""
 
+import hashlib
 import os
+import re
 import secrets
 import shutil
 import threading
@@ -23,6 +25,38 @@ UPLOAD_FREE_SPACE_BUFFER_BYTES = 100 * 1024 * 1024
 UPLOAD_MERGE_RESERVATION_FACTOR = 2
 SAVE_IO_CHUNK_SIZE = 1024 * 1024
 UPLOAD_SESSION_COMPLETED_TTL = timedelta(minutes=30)
+
+_CHUNK_HASH_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def normalize_chunk_hashes(value, total_chunks: int) -> list[str] | None:
+    """Validate optional per-chunk SHA-256 hashes (GAP-02).
+
+    Returns None when the client did not declare hashes (legacy behavior:
+    size-only checks). Raises ValueError on malformed input.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError("chunk_hashes must be a list")
+    hashes = [str(item).lower() for item in value]
+    if any(not _CHUNK_HASH_RE.fullmatch(item) for item in hashes):
+        raise ValueError("chunk_hashes must be SHA-256 hex strings")
+    total = int(total_chunks or 0)
+    if total > 0 and len(hashes) != total:
+        raise ValueError("chunk_hashes length must match total_chunks")
+    if total == 0 and hashes:
+        raise ValueError("chunk_hashes must be empty for empty upload")
+    return hashes
+
+
+def verify_chunk_file(path: str, expected_hex: str) -> bool:
+    """Return True when the file at path matches the expected SHA-256."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(SAVE_IO_CHUNK_SIZE), b""):
+            digest.update(block)
+    return digest.hexdigest() == str(expected_hex).lower()
 UPLOAD_STATUS_ACTIVE = "active"
 UPLOAD_STATUS_COMPLETING = "completing"
 UPLOAD_STATUS_COMPLETED = "completed"

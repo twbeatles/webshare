@@ -30,6 +30,18 @@ def _is_protected_permission_path(path: str) -> bool:
     return False
 
 
+def _canonical_permission_key(path: str) -> str:
+    """대소문자 비구분 FS(Windows)에서의 권한 우회 방지용 표준 철자.
+
+    Windows에서는 OS가 대소문자를 구분하지 않으므로 규칙 키와 조회 키를
+    같은 표준형으로 맞춘다 (ISSUE-002). normcase가 경로 구분자까지
+    바꾸므로(`/`→`\\`) 표준형은 다시 `/`로 통일한다. POSIX에서는
+    normcase가 항등이라 기존 동작이 유지된다. Go 백엔드
+    (`permission.NormalizePermissionPath`)와 동일한 규칙이다.
+    """
+    return os.path.normcase(path).replace("\\", "/")
+
+
 def normalize_permission_path(path: str | None) -> str:
     value = str(path or "").replace("\\", "/").strip("/")
     parts: list[str] = []
@@ -44,6 +56,7 @@ def normalize_permission_path(path: str | None) -> str:
     normalized = "/".join(parts)
     if not normalized or _is_protected_permission_path(normalized):
         raise ValueError("invalid permission path")
+    normalized = _canonical_permission_key(normalized)
 
     valid, _full_path, _error = validate_path(conf.get("folder"), normalized)
     if not valid:
@@ -88,7 +101,9 @@ def check_permission(path: str, user: str, action: str) -> bool:
     if action not in VALID_PERMISSION_ACTIONS:
         return False
 
-    normalized = str(path or "").replace("\\", "/").strip("/")
+    normalized = _canonical_permission_key(
+        str(path or "").replace("\\", "/").strip("/")
+    )
     with permissions_lock:
         current_path = ""
         for part in normalized.split("/"):

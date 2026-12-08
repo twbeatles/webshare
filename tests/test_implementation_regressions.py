@@ -632,6 +632,7 @@ def test_start_server_wait_ready_reports_bind_failure(monkeypatch):
     # (order-dependent True). This test targets the Python
     # bind-failure path, so pin the legacy backend explicitly.
     monkeypatch.setenv("WEBSHARE_SERVER_BACKEND", "python")
+    monkeypatch.setenv("WEBSHARE_ALLOW_DEFAULT_PUBLIC", "1")
     monkeypatch.setattr(server, "server_thread", None)
 
     def _boom(*args, **kwargs):

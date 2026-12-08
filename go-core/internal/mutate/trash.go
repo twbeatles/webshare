@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -259,6 +260,46 @@ func ExtractOriginalName(trashName string) string {
 	return trashName
 }
 
+// restoreMu serializes restore path claiming + rename so concurrent restores
+// of different trash items with the same original name diverge to name_N
+// instead of overwriting each other (audit ISSUE-001).
+var restoreMu sync.Mutex
+
+// claimRestorePath reserves a free restore path with an O_EXCL placeholder.
+// The caller must hold restoreMu.
+func claimRestorePath(path string, isDir bool) (string, error) {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for counter := 0; counter < 10000; counter++ {
+		candidate := path
+		if counter > 0 {
+			candidate = filepath.Join(dir, stem+"_"+itoa(counter)+ext)
+		}
+		f, err := os.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			// An existing directory (or a name held open for deletion)
+			// may surface as access denied: treat it as taken.
+			if _, statErr := os.Lstat(candidate); statErr == nil {
+				continue
+			}
+			return "", err
+		}
+		_ = f.Close()
+		if isDir {
+			if err := os.Remove(candidate); err != nil {
+				continue
+			}
+		}
+		return candidate, nil
+	}
+	return "", fmt.Errorf("no available restore name for %s", path)
+}
+
 // RestoreFromTrash mirrors restore_from_trash: (ok, restoredAbsOrMsg).
 // root must be canonical (see permission.CanonicalRoot; handlers.New
 // guarantees it) so the returned absolute path compares cleanly with
@@ -273,7 +314,7 @@ func RestoreFromTrash(root, trashName string) (bool, string) {
 		return false, "파일을 찾을 수 없습니다"
 	}
 	var removed *TrashEntry
-	var final string
+	var validated string
 	failMsg := ""
 	err := updateTrashMetadata(root, func(meta *TrashMetadata) bool {
 		originalRel := ""
@@ -284,16 +325,16 @@ func RestoreFromTrash(root, trashName string) (bool, string) {
 		if targetRel == "" {
 			targetRel = ExtractOriginalName(safeName)
 		}
-		valid, validated, _ := permission.ValidatePath(root, targetRel)
+		valid, path, _ := permission.ValidatePath(root, targetRel)
 		if !valid {
 			failMsg = "유효하지 않은 복원 파일명입니다"
 			return false
 		}
-		if err := os.MkdirAll(filepath.Dir(validated), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			failMsg = "휴지통에서 복원하는 중 오류가 발생했습니다."
 			return false
 		}
-		final = nextAvailablePath(validated)
+		validated = path
 		if entry, ok := meta.Entries[safeName]; ok {
 			removed = &entry
 			delete(meta.Entries, safeName)
@@ -307,7 +348,7 @@ func RestoreFromTrash(root, trashName string) (bool, string) {
 	if err != nil {
 		return false, "휴지통에서 복원하는 중 오류가 발생했습니다."
 	}
-	if err := os.Rename(trashPath, final); err != nil {
+	putBack := func() {
 		if removed != nil {
 			entry := *removed
 			_ = updateTrashMetadata(root, func(meta *TrashMetadata) bool {
@@ -315,9 +356,34 @@ func RestoreFromTrash(root, trashName string) (bool, string) {
 				return true
 			})
 		}
+	}
+	st, statErr := os.Lstat(trashPath)
+	if statErr != nil {
+		putBack()
 		return false, "휴지통에서 복원하는 중 오류가 발생했습니다."
 	}
-	return true, final
+	isDir := st.IsDir() && st.Mode()&os.ModeSymlink == 0
+	// Claim and move under one lock: two concurrent restores of the same
+	// original name must diverge instead of overwriting (audit ISSUE-001).
+	restoreMu.Lock()
+	claimed, claimErr := claimRestorePath(validated, isDir)
+	if claimErr == nil {
+		if renameErr := os.Rename(trashPath, claimed); renameErr != nil {
+			if !isDir {
+				// Best effort: remove our own empty placeholder.
+				if info, infoErr := os.Lstat(claimed); infoErr == nil && !info.IsDir() && info.Size() == 0 {
+					_ = os.Remove(claimed)
+				}
+			}
+			claimErr = renameErr
+		}
+	}
+	restoreMu.Unlock()
+	if claimErr != nil {
+		putBack()
+		return false, "휴지통에서 복원하는 중 오류가 발생했습니다."
+	}
+	return true, claimed
 }
 
 // SelfHealTrashMetadata mirrors self_heal_trash_metadata: registers trash

@@ -59,6 +59,8 @@ type commonFlags struct {
 	parentPID  int
 	uiDir      string
 	staticDir  string
+	tlsCert    string
+	tlsKey     string
 }
 
 func parseFlags(args []string) commonFlags {
@@ -70,6 +72,8 @@ func parseFlags(args []string) commonFlags {
 	fs.IntVar(&f.parentPID, "parent-pid", 0, "exit when this PID disappears (PyQt launcher)")
 	fs.StringVar(&f.uiDir, "ui-dir", os.Getenv("WEBSHARE_UI_DIR"), "rendered web UI shells (webshare_app/server/go_ui.py)")
 	fs.StringVar(&f.staticDir, "static-dir", os.Getenv("WEBSHARE_STATIC_DIR"), "web UI static assets directory")
+	fs.StringVar(&f.tlsCert, "tls-cert", os.Getenv("WEBSHARE_TLS_CERT"), "TLS certificate PEM (enables HTTPS)")
+	fs.StringVar(&f.tlsKey, "tls-key", os.Getenv("WEBSHARE_TLS_KEY"), "TLS private key PEM (enables HTTPS)")
 	_ = fs.Parse(args)
 	return f
 }
@@ -109,9 +113,11 @@ func runServe(args []string) {
 	if f.port != 0 {
 		port = f.port
 	}
-	// ISSUE-002: the Go core has no TLS listener. Refuse use_https instead
-	// of serving plain HTTP while session cookies carry the Secure flag.
-	if err := requireNoHTTPS(cfg); err != nil {
+	// GAP-01: TLS is served when a certificate pair is provided
+	// (--tls-cert/--tls-key or WEBSHARE_TLS_CERT/KEY). Refuse use_https
+	// without a pair instead of serving plain HTTP while session cookies
+	// carry the Secure flag.
+	if err := requireTLSForHTTPS(cfg, f); err != nil {
 		log.Fatalf("%v", err)
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
@@ -181,8 +187,12 @@ func runServe(args []string) {
 		go watchParent(ctx, f.parentPID, stop)
 	}
 
-	log.Printf("listening on %s (config=%s)", addr, f.configPath)
-	if err := srv.Serve(ctx, addr); err != nil {
+	if f.tlsCert != "" {
+		log.Printf("listening on https://%s (config=%s)", addr, f.configPath)
+	} else {
+		log.Printf("listening on http://%s (config=%s)", addr, f.configPath)
+	}
+	if err := srv.ServeTLS(ctx, addr, f.tlsCert, f.tlsKey); err != nil {
 		log.Fatalf("serve failed: %v", err)
 	}
 	// Graceful shutdown: drain is handled in Serve; flush persistent
@@ -191,15 +201,23 @@ func runServe(args []string) {
 	log.Printf("webshare-core stopped cleanly")
 }
 
-// requireNoHTTPS blocks the use_https+Go combination (ISSUE-002): without
-// a TLS listener, plain HTTP plus Secure cookies would silently break
-// logins while looking encrypted. HTTPS users must run the Python backend
-// (WEBSHARE_SERVER_BACKEND=python).
-func requireNoHTTPS(cfg config.Config) error {
-	if cfg.UseHTTPS {
-		return fmt.Errorf("HTTPS is not supported by the Go backend (use_https=true): disable HTTPS in settings or run with WEBSHARE_SERVER_BACKEND=python")
+// requireTLSForHTTPS keeps the old fail-loud rule when no certificate pair
+// is supplied (GAP-01): without a TLS listener, plain HTTP plus Secure
+// cookies would silently break logins while looking encrypted.
+func requireTLSForHTTPS(cfg config.Config, f commonFlags) error {
+	if !cfg.UseHTTPS {
+		return nil
 	}
-	return nil
+	if f.tlsCert != "" && f.tlsKey != "" {
+		if _, err := os.Stat(f.tlsCert); err != nil {
+			return fmt.Errorf("TLS certificate unreadable: %s", f.tlsCert)
+		}
+		if _, err := os.Stat(f.tlsKey); err != nil {
+			return fmt.Errorf("TLS key unreadable: %s", f.tlsKey)
+		}
+		return nil
+	}
+	return fmt.Errorf("HTTPS requires --tls-cert/--tls-key (or run with WEBSHARE_SERVER_BACKEND=python)")
 }
 
 // parentPollInterval paces the parent liveness poll (var for tests).

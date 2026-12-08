@@ -127,6 +127,45 @@ def _next_available_restore_path(path: str) -> str:
     return f"{stem}_{counter}{ext}"
 
 
+# 복원 경로 선점+이동을 직렬화하는 프로세스 내 락. 존재 확인과 이동 사이의
+# 경합을 막는다 (ISSUE-001: 동시 복원이 같은 경로를 계산해 한 버전을 덮어씀).
+_restore_lock = threading.Lock()
+
+
+def _claim_restore_path(path: str, is_dir: bool) -> str:
+    """O_EXCL 플레이스홀더로 복원 경로를 선점한다. 호출자는 _restore_lock 보유.
+
+    같은 원본명을 둔 동시 복원이 서로 다른 확정 경로를 받도록 보장한다.
+    디렉터리 복원 시에는 플레이스홀더 파일을 제거한 뒤 이동한다 (락 안에서
+    수행되므로 프로세스 내 경합은 없다).
+    """
+    directory = os.path.dirname(path) or "."
+    stem, ext = os.path.splitext(os.path.basename(path))
+    for counter in range(10000):
+        candidate_name = (
+            os.path.basename(path) if counter == 0 else f"{stem}_{counter}{ext}"
+        )
+        candidate = os.path.join(directory, candidate_name)
+        try:
+            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            continue
+        except PermissionError:
+            # Windows는 이미 존재하는 디렉터리(또는 삭제 보류 중인 이름)를
+            # 접근 거부로 보고한다: 점유된 것으로 간주하고 다음 후보로.
+            if os.path.lexists(candidate):
+                continue
+            raise
+        os.close(fd)
+        if is_dir:
+            try:
+                os.remove(candidate)
+            except OSError:
+                continue
+        return candidate
+    raise FileExistsError(f"no available restore name for {path}")
+
+
 def auto_cleanup_trash() -> int:
     """휴지통 자동 비우기 (오래된 파일 삭제)"""
     base_dir = conf.get("folder")
@@ -386,7 +425,6 @@ def restore_from_trash(trash_name: str, restore_path: str | None = None) -> tupl
 
     restore_dir = os.path.dirname(restore_path) or base_dir
     os.makedirs(restore_dir, exist_ok=True)
-    restore_path = _next_available_restore_path(restore_path)
 
     # pop+save를 먼저 수행: 이동 후 크래시 시 고아 메타데이터가 남지 않고,
     # 저장 후 크래시 시 파일은 휴지통에 남으므로 self-heal이 재등록한다.
@@ -406,11 +444,25 @@ def restore_from_trash(trash_name: str, restore_path: str | None = None) -> tupl
         return False, "휴지통에서 복원하는 중 오류가 발생했습니다."
     removed_entry = popped.get("entry")
 
+    claimed_path = ""
+    is_dir = False
     try:
-        shutil.move(trash_path, restore_path)
+        is_dir = os.path.isdir(trash_path) and not os.path.islink(trash_path)
+        # 경로 선점부터 이동까지 직렬화: 같은 원본명의 동시 복원이 같은
+        # 경로를 계산해 덮어쓰는 것을 막는다 (ISSUE-001).
+        with _restore_lock:
+            claimed_path = _claim_restore_path(restore_path, is_dir)
+            shutil.move(trash_path, claimed_path)
         logger.add(f"휴지통 복원: {original_name}")
-        return True, restore_path
+        return True, claimed_path
     except Exception as e:
+        # 이동 실패 시 우리가 만든 빈 플레이스홀더만 정리한다.
+        if claimed_path and not is_dir:
+            try:
+                if os.path.isfile(claimed_path) and os.path.getsize(claimed_path) == 0:
+                    os.remove(claimed_path)
+            except OSError:
+                pass
         if removed_entry is not None:
 
             def _put_back(entries):

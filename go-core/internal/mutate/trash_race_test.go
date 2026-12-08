@@ -69,6 +69,71 @@ func TestMoveToTrashConcurrentKeepsAllMetadata(t *testing.T) {
 	}
 }
 
+// Concurrent restores of different trash items with the same original name
+// must diverge to name_N instead of overwriting each other (audit ISSUE-001).
+func TestRestoreSameNameConcurrentDiverges(t *testing.T) {
+	root := permission.CanonicalRoot(t.TempDir())
+	victim := filepath.Join(root, "victim.txt")
+	if err := os.WriteFile(victim, []byte("VERSION-ONE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	name1, err := MoveToTrash(root, victim, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(victim, []byte("VERSION-TWO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	name2, err := MoveToTrash(root, victim, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name1 == name2 {
+		t.Fatalf("trash names collide: %s", name1)
+	}
+
+	start := make(chan struct{})
+	results := make([]struct {
+		ok   bool
+		path string
+	}, 2)
+	var wg sync.WaitGroup
+	for i, name := range []string{name1, name2} {
+		wg.Add(1)
+		go func(slot int, trashName string) {
+			defer wg.Done()
+			<-start
+			ok, final := RestoreFromTrash(root, trashName)
+			results[slot].ok = ok
+			results[slot].path = final
+		}(i, name)
+	}
+	close(start)
+	wg.Wait()
+	for i, r := range results {
+		if !r.ok {
+			t.Fatalf("restore %d failed: %s", i, r.path)
+		}
+	}
+	if results[0].path == results[1].path {
+		t.Fatalf("both restores landed on %s; one version lost", results[0].path)
+	}
+	got := map[string]bool{}
+	for _, r := range results {
+		data, err := os.ReadFile(r.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[string(data)] = true
+	}
+	if !got["VERSION-ONE"] || !got["VERSION-TWO"] {
+		t.Fatalf("versions lost, have %v", got)
+	}
+	if left := LoadTrashMetadata(root); len(left.Entries) != 0 {
+		t.Fatalf("entries left after restore: %d", len(left.Entries))
+	}
+}
+
 func TestExtractOriginalNameStripsUUID(t *testing.T) {
 	cases := map[string]string{
 		"20261022_230216_0277624c2d1c4be1b3ef49a2df11a424_report_v2.pdf": "report_v2.pdf",

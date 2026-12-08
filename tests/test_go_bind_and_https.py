@@ -2,8 +2,9 @@
 
 ISSUE-001: the Go backend must bind ``conf.display_host`` (LAN/0.0.0.0),
 not a hardcoded 127.0.0.1, while readiness/control probes stay loopback.
-ISSUE-002: the use_https+Go combination must be refused with a clear error
-(never plain HTTP with Secure cookies).
+GAP-01: use_https+Go serves TLS with the supervisor-managed certificate;
+without a pair it is refused with a clear error (never plain HTTP with
+Secure cookies).
 
 Hermetic: never spawns a real server, never touches user files.
 """
@@ -37,7 +38,10 @@ class _CapturingGo:
 
 
 @pytest.fixture
-def _conf_snapshot():
+def _conf_snapshot(monkeypatch):
+    # GAP-04의 공개+기본비밀번호 기동 거부는 이 파일의 관심사가 아니므로
+    # 테스트용으로만 opt-out한다(실제 거부는 별도 테스트가 커버).
+    monkeypatch.setenv("WEBSHARE_ALLOW_DEFAULT_PUBLIC", "1")
     saved = {
         "display_host": conf.get("display_host"),
         "use_https": conf.get("use_https"),
@@ -62,8 +66,24 @@ def test_start_server_passes_display_host_to_go(
     assert fake.kwargs["host"] == display_host
 
 
-def test_start_server_blocks_https_on_go(monkeypatch, _conf_snapshot):
-    """ISSUE-002: use_https+Go refuses to start with a clear error."""
+def test_start_server_serves_https_on_go_with_cert(monkeypatch, _conf_snapshot):
+    """GAP-01: use_https+Go serves TLS when the supervisor mints a pair."""
+    fake = _CapturingGo()
+    monkeypatch.setattr(srv, "_use_go_backend", lambda: True)
+    monkeypatch.setattr(srv, "_go_singleton", lambda: fake)
+    monkeypatch.setattr(srv, "_go_tls_pair", lambda wants: ("cert.pem", "key.pem"))
+    conf.set("display_host", "0.0.0.0")
+
+    # Explicit argument and config value both flow the pair to the child.
+    conf.set("use_https", False)
+    assert srv.start_server(use_https=True) is True
+    assert fake.kwargs is not None
+    assert fake.kwargs["tls_cert"] == "cert.pem"
+    assert fake.kwargs["tls_key"] == "key.pem"
+
+
+def test_start_server_blocks_https_on_go_without_cert(monkeypatch, _conf_snapshot):
+    """GAP-01: use_https+Go with no certificate refuses loudly (no plain HTTP)."""
     fake = _CapturingGo()
     monkeypatch.setattr(srv, "_use_go_backend", lambda: True)
     monkeypatch.setattr(srv, "_go_singleton", lambda: fake)
@@ -71,6 +91,11 @@ def test_start_server_blocks_https_on_go(monkeypatch, _conf_snapshot):
     monkeypatch.setattr(
         srv, "_start_python_thread", lambda *a, **k: calls.append((a, k)) or True
     )
+
+    def _no_cert(wants):
+        raise RuntimeError("no cryptography")
+
+    monkeypatch.setattr(srv, "_go_tls_pair", _no_cert)
     conf.set("display_host", "0.0.0.0")
 
     # Explicit argument blocks.
@@ -83,8 +108,7 @@ def test_start_server_blocks_https_on_go(monkeypatch, _conf_snapshot):
     assert fake.kwargs is None  # Go child never spawned
     assert calls == []  # no silent plain-HTTP fallback either
     err = srv.get_server_startup_error()
-    assert "HTTPS" in err
-    assert "python" in err.lower()
+    assert "HTTPS" in err or "cryptography" in err
 
 
 class _FakePopen:
@@ -143,3 +167,14 @@ def test_get_server_bind_info_reports_go_address(monkeypatch):
     monkeypatch.setattr(srv, "_go_singleton", lambda: fake)
     info = srv.get_server_bind_info()
     assert info == {"backend": "go", "host": "0.0.0.0", "port": 5000, "proto": "http"}
+
+
+def test_get_server_bind_info_reports_go_tls_proto(monkeypatch):
+    """GAP-01: bind info reports https when the Go child serves TLS."""
+    fake = _CapturingGo()
+    fake.bound_host = "0.0.0.0"
+    fake.bound_port = 5000
+    fake._tls_active = True
+    monkeypatch.setattr(srv, "_go_singleton", lambda: fake)
+    info = srv.get_server_bind_info()
+    assert info == {"backend": "go", "host": "0.0.0.0", "port": 5000, "proto": "https"}

@@ -1,23 +1,40 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"webshare-core/internal/config"
 )
 
-// ISSUE-002: the use_https+Go combination must be refused (the Go core has
-// no TLS listener), never served as plain HTTP with Secure cookies.
-func TestRequireNoHTTPS(t *testing.T) {
+// GAP-01: use_https+Go serves TLS when a certificate pair is provided,
+// and is refused (never plain HTTP with Secure cookies) when it is not.
+func TestRequireTLSForHTTPS(t *testing.T) {
 	plain := config.Defaults()
 	plain.UseHTTPS = false
-	if err := requireNoHTTPS(plain); err != nil {
+	if err := requireTLSForHTTPS(plain, commonFlags{}); err != nil {
 		t.Fatalf("plain HTTP config rejected: %v", err)
+	}
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "tls_cert.pem")
+	key := filepath.Join(dir, "tls_key.pem")
+	if err := os.WriteFile(cert, []byte("cert"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	secure := config.Defaults()
 	secure.UseHTTPS = true
-	if err := requireNoHTTPS(secure); err == nil {
-		t.Fatal("use_https=true accepted, want refusal")
+	if err := requireTLSForHTTPS(secure, commonFlags{tlsCert: cert, tlsKey: key}); err != nil {
+		t.Fatalf("use_https with pair rejected: %v", err)
+	}
+	if err := requireTLSForHTTPS(secure, commonFlags{}); err == nil {
+		t.Fatal("use_https=true without pair accepted, want refusal")
+	}
+	if err := requireTLSForHTTPS(secure, commonFlags{tlsCert: cert}); err == nil {
+		t.Fatal("use_https=true with cert only accepted, want refusal")
 	}
 }
 

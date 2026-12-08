@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"log"
 	"net"
@@ -72,8 +73,29 @@ func (s *Server) RegisterUserRoutes(register func(mux *http.ServeMux)) {
 func (s *Server) Handler() http.Handler { return s.http.Handler }
 
 // Serve binds addr and serves until ctx is cancelled or control shutdown.
+// When tlsCertFile and tlsKeyFile are both set, the listener speaks TLS
+// (audit GAP-01); otherwise it stays plain HTTP.
 func (s *Server) Serve(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
+	return s.ServeTLS(ctx, addr, "", "")
+}
+
+// ServeTLS is Serve with an optional TLS certificate pair.
+func (s *Server) ServeTLS(ctx context.Context, addr, tlsCertFile, tlsKeyFile string) error {
+	var ln net.Listener
+	var err error
+	if tlsCertFile != "" && tlsKeyFile != "" {
+		cert, loadErr := tls.LoadX509KeyPair(tlsCertFile, tlsKeyFile)
+		if loadErr != nil {
+			return loadErr
+		}
+		tlsCfg := &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		}
+		ln, err = tls.Listen("tcp", addr, tlsCfg)
+	} else {
+		ln, err = net.Listen("tcp", addr)
+	}
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ from webshare_app.services.upload_service import (
     _finish_upload_session_success,
     _get_upload_owner_context,
     _is_upload_session_owner,
+    verify_chunk_file,
 )
 
 from ._common import upload_bp
@@ -110,6 +111,32 @@ def complete_chunk_upload(session_id):
                     "error": f"uploaded size mismatch (expected={total_size}, uploaded={uploaded_bytes})",
                 }
             ), 400
+
+        # 해시가 선언된 세션은 병합 전 전수 재검증한다 (GAP-02):
+        # 수신 후 디스크 변조·비트 로트까지 차단한다.
+        declared_hashes = upload_session.get("chunk_hashes")
+        if declared_hashes:
+            for position, chunk_info in sorted(chunks.items()):
+                expected = (
+                    declared_hashes[position]
+                    if 0 <= position < len(declared_hashes)
+                    else None
+                )
+                chunk_path = _chunk_entry_path(chunk_info)
+                if (
+                    expected is None
+                    or not chunk_path
+                    or not verify_chunk_file(chunk_path, expected)
+                ):
+                    logger.add(
+                        f"Chunk finalize hash mismatch: session={session_id} "
+                        f"index={position}",
+                        "WARN",
+                    )
+                    _cleanup_upload_session(session_id, temp_dir=temp_dir)
+                    return jsonify(
+                        {"success": False, "error": "chunk hash mismatch"}
+                    ), 400
 
         target_path = os.path.join(target_dir, filename)
         rel_target = os.path.relpath(target_path, conf.get("folder")).replace("\\", "/")

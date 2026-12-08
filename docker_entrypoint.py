@@ -43,6 +43,12 @@ def main():
         conf.set("admin_pw", admin_password)
     if guest_password:
         conf.set("guest_pw", guest_password)
+    from webshare_app.security.deployment_guard import default_public_bind_refusal
+
+    refusal = default_public_bind_refusal(host)
+    if refusal:
+        logger.add(f"Docker 시작 거부: {refusal}", "ERROR")
+        raise SystemExit(f"[ERROR] {refusal}")
     if secret_key:
         conf.set("secret_key", secret_key)
     elif host == "0.0.0.0":

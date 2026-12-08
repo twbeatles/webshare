@@ -635,24 +635,47 @@ def test_par10_restart_preserves_state(live_server):
 # --------------------------------------------------------------------------
 
 
-def test_par11_go_https_combination_is_refused(monkeypatch):
+def test_par11_go_https_combination_needs_cert(monkeypatch):
+    """GAP-01: use_https+Go serves TLS with a pair, refuses without one."""
     from webshare_app.server import (
-        GO_HTTPS_BLOCKED,
         _use_go_backend,
         go_process,
         start_server,
     )
 
     monkeypatch.setenv(go_process.BACKEND_ENV, "go")
+    monkeypatch.setenv("WEBSHARE_ALLOW_DEFAULT_PUBLIC", "1")
     assert _use_go_backend() is True
     import webshare_app.server as srv
 
+    class _FakeGo:
+        def __init__(self):
+            self.kwargs = None
+
+        def start(self, **kwargs):
+            self.kwargs = kwargs
+            return True
+
     old_error = srv._server_startup_error
     try:
-        ok = start_server(use_https=True, wait_ready=False, timeout=1.0)
-        assert ok is False
-        assert srv._server_startup_error == GO_HTTPS_BLOCKED
-        assert "HTTPS" in GO_HTTPS_BLOCKED
+        # With a pair the child is spawned with TLS flags.
+        fake = _FakeGo()
+        monkeypatch.setattr(srv, "_go_singleton", lambda: fake)
+        monkeypatch.setattr(srv, "_go_tls_pair", lambda wants: ("c.pem", "k.pem"))
+        assert start_server(use_https=True, wait_ready=False, timeout=1.0) is True
+        assert fake.kwargs is not None
+        assert fake.kwargs["tls_cert"] == "c.pem"
+
+        # Without a pair the combination is refused (never plain HTTP).
+        fake2 = _FakeGo()
+        monkeypatch.setattr(srv, "_go_singleton", lambda: fake2)
+        monkeypatch.setattr(
+            srv,
+            "_go_tls_pair",
+            lambda wants: (_ for _ in ()).throw(RuntimeError("no pair")),
+        )
+        assert start_server(use_https=True, wait_ready=False, timeout=1.0) is False
+        assert fake2.kwargs is None
         assert srv.server_thread is None or not srv.server_thread.is_alive()
     finally:
         srv._server_startup_error = old_error

@@ -6,8 +6,10 @@ package upload
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -52,6 +54,7 @@ type Session struct {
 	TotalSize      int64
 	ChunkSize      int64
 	TotalChunks    int64
+	ChunkHashes    []string
 	TargetDir      string
 	TempDir        string
 	Chunks         map[int64]ChunkEntry
@@ -67,6 +70,55 @@ type Session struct {
 	OwnerKey       string
 	DiskReservation string
 	CommittedName  string
+}
+
+// ParseChunkHashes validates optional per-chunk SHA-256 hashes (audit
+// GAP-02). A nil raw value means the client declared no hashes (legacy
+// size-only behavior). The returned slice is lowercase hex.
+func ParseChunkHashes(raw any, totalChunks int64) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("chunk_hashes must be a list")
+	}
+	hashes := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil, errors.New("chunk_hashes must be SHA-256 hex strings")
+		}
+		lowered := strings.ToLower(text)
+		if len(lowered) != 64 {
+			return nil, errors.New("chunk_hashes must be SHA-256 hex strings")
+		}
+		if _, err := hex.DecodeString(lowered); err != nil {
+			return nil, errors.New("chunk_hashes must be SHA-256 hex strings")
+		}
+		hashes = append(hashes, lowered)
+	}
+	if totalChunks > 0 && int64(len(hashes)) != totalChunks {
+		return nil, errors.New("chunk_hashes length must match total_chunks")
+	}
+	if totalChunks == 0 && len(hashes) > 0 {
+		return nil, errors.New("chunk_hashes must be empty for empty upload")
+	}
+	return hashes, nil
+}
+
+// VerifyChunkFile reports whether the file at path matches expectedHex.
+func VerifyChunkFile(path, expectedHex string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.CopyBuffer(sum, f, make([]byte, SaveIOChunkSize)); err != nil {
+		return false
+	}
+	return hex.EncodeToString(sum.Sum(nil)) == strings.ToLower(expectedHex)
 }
 
 // Store is the session + disk-reservation state (explicit locks).

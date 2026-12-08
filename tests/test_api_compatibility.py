@@ -14,11 +14,11 @@ def _assert_error_schema(payload):
 
 
 def test_set_language_legacy_wrapper(client):
+    # ISSUE-007: Sunset(2026-08-31) 경과 후 410 Gone.
     resp = client.get("/set_language/en")
-    assert resp.status_code == 200
+    assert resp.status_code == 410
     payload = resp.get_json()
-    assert payload.get("success") is True
-    assert payload.get("language") == "en"
+    assert payload.get("success") is False
     assert resp.headers.get("Deprecation") == "true"
     assert resp.headers.get("Sunset") == "2026-08-31"
 

@@ -70,6 +70,7 @@ def test_go_failure_falls_back_to_python(monkeypatch):
     import webshare_app.server as srv
 
     monkeypatch.delenv(go_process.BACKEND_ENV, raising=False)
+    monkeypatch.setenv("WEBSHARE_ALLOW_DEFAULT_PUBLIC", "1")
     monkeypatch.setattr(srv, "_go_singleton", lambda: _FailingGo())
     calls = []
     monkeypatch.setattr(

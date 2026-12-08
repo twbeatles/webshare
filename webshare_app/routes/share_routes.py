@@ -251,6 +251,32 @@ def access_share_link(token):
             "share_expired.html", message="파일을 찾을 수 없습니다."
         ), 404
 
+    # 생성 시점의 파일/폴더 타입과 현재 타입이 다르면 거부한다 (GAP-03):
+    # 교체된 경로를 반대 분기로 서빙하지 않는다.
+    try:
+        live_is_dir = os.path.isdir(full_path)
+    except OSError:
+        live_is_dir = is_dir
+    if live_is_dir != is_dir:
+        logger.add(
+            f"공유 링크 타입 변경 감지: token={token[:8]}... "
+            f"expected_dir={is_dir} actual_dir={live_is_dir}",
+            "WARN",
+        )
+        try:
+            log_audit(
+                user="share",
+                action="share_type_mismatch",
+                target=path,
+                details=f"token: {token[:8]}...",
+                ip=get_real_ip(),
+            )
+        except Exception:
+            pass
+        return render_template(
+            "share_expired.html", message="파일을 찾을 수 없습니다."
+        ), 404
+
     client_ip = get_real_ip()
     # 로그인 사용자는 인증 다운로드와 예산을 공유하도록 세션 버킷을 우선 사용한다.
     quota_session_id = session.get("session_id", "") or ""
@@ -356,6 +382,16 @@ def access_share_link(token):
         if not reserved:
             rollback_download_quota(quota_reservation)
             return render_template("share_expired.html", message=reserve_msg)
+
+        # 서빙 직전 재검증: 검사와 전송 사이의 교체(TOCTOU)를 좁힌다
+        # (ISSUE-005). 실패 시 양쪽 예약을 모두 롤백한다.
+        revalid, recheck_path, _recheck_error = validate_path(conf.get("folder"), path)
+        if not revalid or not os.path.isfile(recheck_path):
+            rollback_download_quota(quota_reservation)
+            _rollback_reserved_download(token)
+            return render_template(
+                "share_expired.html", message="파일을 찾을 수 없습니다."
+            ), 404
 
         try:
             inline_preview = request.args.get("inline") == "1"

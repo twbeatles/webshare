@@ -27,6 +27,23 @@ CONTROL_TOKEN_ENV = "WEBSHARE_CONTROL_TOKEN"
 BACKEND_ENV = "WEBSHARE_SERVER_BACKEND"
 BINARY_ENV = "WEBSHARE_CORE_BIN"
 
+
+def _urlopen_probe(target, timeout: float):
+    """Loopback-only probe opener tolerating the supervisor TLS pair.
+
+    The Go child serves the self-signed certificate minted by
+    ``webshare_app/server/tls_cert.py``; verification is skipped only for
+    loopback destinations, never for LAN/public hosts.
+    """
+    import ssl
+
+    url = target.full_url if hasattr(target, "full_url") else str(target)
+    context = None
+    if url.startswith("https://127.0.0.1:") or url.startswith("https://localhost:"):
+        context = ssl._create_unverified_context()
+    return urllib.request.urlopen(target, timeout=timeout, context=context)
+
+
 # ISSUE-003: hint appended to startup_error when the Go child dies while
 # the port stays occupied — the signature of a stale orphan from a crashed
 # GUI run still holding the socket.
@@ -144,6 +161,7 @@ class GoServerProcess:
         self.startup_error = ""
         self.control_token = ""
         self.base_url = ""
+        self._tls_active = False
         # Actual bind address passed to the child (ISSUE-001). base_url
         # above always stays loopback: readiness/control probes must work
         # even when the child binds 0.0.0.0 or a LAN IP.
@@ -160,6 +178,8 @@ class GoServerProcess:
         port: int = 5000,
         config_path: Optional[str] = None,
         timeout: float = 15.0,
+        tls_cert: str = "",
+        tls_key: str = "",
     ) -> bool:
         if self.is_alive():
             self.startup_error = "Go 서버가 이미 실행 중입니다."
@@ -186,6 +206,11 @@ class GoServerProcess:
         ]
         if config_path:
             cmd += ["--config", config_path]
+        if tls_cert and tls_key:
+            cmd += ["--tls-cert", tls_cert, "--tls-key", tls_key]
+            self._tls_active = True
+        else:
+            self._tls_active = False
         cmd += prepare_web_ui_args()
         try:
             self.proc = subprocess.Popen(
@@ -204,7 +229,8 @@ class GoServerProcess:
         # Loopback probe URL on purpose: the child may bind 0.0.0.0/LAN
         # (ISSUE-001) and the loopback route still answers. Control plane
         # (/readyz, /_control/shutdown) additionally requires loopback.
-        self.base_url = f"http://127.0.0.1:{port}"
+        scheme = "https" if self._tls_active else "http"
+        self.base_url = f"{scheme}://127.0.0.1:{port}"
         if not self._wait_ready(timeout=timeout):
             self.startup_error = self.startup_error or (
                 f"Go 서버 준비 대기 시간이 초과되었습니다. ({timeout}초)"
@@ -245,7 +271,7 @@ class GoServerProcess:
                 method="POST",
                 headers={"X-Control-Token": self.control_token},
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _urlopen_probe(req, timeout) as resp:
                 if resp.status != 200:
                     return None
                 payload = json.loads(resp.read().decode("utf-8") or "{}")
@@ -267,7 +293,7 @@ class GoServerProcess:
                 method="POST",
                 headers={"X-Control-Token": self.control_token},
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with _urlopen_probe(req, 5) as resp:
                 if resp.status != 200:
                     raise OSError(f"shutdown status {resp.status}")
             proc.wait(timeout=timeout)
@@ -323,9 +349,7 @@ class GoServerProcess:
                 self.startup_error = f"Go 서버가 시작 중 종료되었습니다. (exit={code})"
                 return False
             try:
-                with urllib.request.urlopen(
-                    self.base_url + "/readyz", timeout=2
-                ) as resp:
+                with _urlopen_probe(self.base_url + "/readyz", timeout=2) as resp:
                     if resp.status == 200:
                         return True
             except Exception:

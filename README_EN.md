@@ -118,7 +118,7 @@ flowchart TB
         CloudSync["☁️ Google Drive Backup"]
     end
 
-    Clients ===>|HTTP (HTTPS: Python backend only)| GoCore
+    Clients ===>|HTTP/HTTPS (Go serves TLS with a supervisor-issued self-signed cert)| GoCore
     Clients -.->|Fallback Routing| PyCore
 
     GoCore --> Disk & Trash & MetaJSON
@@ -269,7 +269,7 @@ Built with PySide6, featuring a responsive dark theme:
 ```
 
 - **Home**: One-click start/stop, LAN IP display, Mobile QR code generator, and real-time request/bandwidth meters.
-- **Settings**: Choose shared folder, port, interface (`127.0.0.1` vs `0.0.0.0`), HTTPS toggle (Python backend only — the default Go backend refuses to start with HTTPS enabled), and passwords.
+- **Settings**: Choose shared folder, port, interface (`127.0.0.1` vs `0.0.0.0`), HTTPS toggle (Python: adhoc cert; Go: supervisor-managed self-signed cert in the app config dir), and passwords. Starting on a public address with default passwords (`1234`/`0000`) is refused unless `WEBSHARE_ALLOW_DEFAULT_PUBLIC=1` is set.
 - **Logs**: Filter logs by `INFO`, `WARN`, `ERROR` and export to file.
 - **One-Click Update**: Ed25519 signature verification against GitHub Releases with zero-downtime atomic swap.
 

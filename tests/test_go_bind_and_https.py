@@ -24,6 +24,7 @@ class _CapturingGo:
 
     bound_host: str = ""
     bound_port: int = 0
+    _tls_active: bool = False
 
     def __init__(self):
         self.kwargs = None

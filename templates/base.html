@@ -3,31 +3,27 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f8fafc">
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <script>
+        // 첫 그림 전에 저장된 테마를 적용해 깜빡임을 막는다
         try {
-            const savedTheme = localStorage.getItem('theme');
-            const scheme = (savedTheme === 'light' || savedTheme === 'dark') ? savedTheme : 'light dark';
-            const meta = document.querySelector('meta[name="color-scheme"]');
-            if (meta) meta.content = scheme;
-            if (savedTheme === 'light' || savedTheme === 'dark') {
-                document.documentElement.setAttribute('data-theme', savedTheme);
+            const theme = localStorage.getItem('theme');
+            if (theme === 'light' || theme === 'dark') {
+                document.documentElement.dataset.theme = theme;
+                document.querySelector('meta[name="color-scheme"]').content = theme;
             }
         } catch (_) {}
     </script>
-    <meta name="description" content="WebShare Pro - 파일 공유 및 관리 시스템">
-    <title>WebShare Pro</title>
+    <meta name="description" content="WebShare Pro - {{ t.secure_file_sharing }}">
+    <title>{% if current_path %}{{ current_path.split('/')[-1] }} - {% endif %}WebShare Pro</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <link rel="manifest" href="/manifest.json">
-    <meta name="theme-color" content="#6366f1">
+    <link rel="icon" href="/static/logo.png">
     <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css">
-
-    <!-- marked/hls/highlight는 app-core.js에서 필요 시 지연 로딩 -->
-
-        <link rel="stylesheet" href="/static/css/app.css">
-
+    <link rel="stylesheet" href="{{ asset_url('css/app.css') }}">
 </head>
 
 <body>

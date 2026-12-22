@@ -1,113 +1,82 @@
-<header>
-            <h1 style="margin:0; font-size:1.5rem"><a href="/" style="color:var(--primary); text-decoration:none; display:inline-flex; align-items:center; gap:8px;"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> WebShare</a></h1>
-            <nav class="header-actions" aria-label="{{ t.main_menu|default('메인 메뉴') }}">
-                <!-- 역할 배지 -->
-                <span
-                    style="background:rgba(79,70,229,0.1); color:var(--primary); padding:6px 12px; border-radius:20px; font-size:0.8rem; font-weight:bold;">
-                    {{ t.admin_badge if role == 'admin' else t.guest_badge }}</span>
+{% macro icon_btn(icon, label, onclick) -%}
+<button type="button" class="btn-icon" onclick="{{ onclick }}" title="{{ label }}" aria-label="{{ label }}"><i class="fa-solid fa-{{ icon }}" aria-hidden="true"></i></button>
+{%- endmacro %}
+{% macro menu_btn(icon, label, onclick) -%}
+<button type="button" class="dropdown-item" onclick="{{ onclick }}" title="{{ label }}"{{ caller() if caller else '' }}><i class="fa-solid fa-{{ icon }}" aria-hidden="true"></i><span>{{ label }}</span></button>
+{%- endmacro %}
+<header class="app-header">
+    <a href="/browse/" class="brand"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i><span>WebShare</span></a>
+    <nav class="header-actions" aria-label="{{ t.main_menu }}">
+        {% set role_label = t.admin if role == 'admin' else t.guest %}
+        <span class="role-chip" title="{{ role_label }}"><i class="fa-solid fa-{{ 'user-shield' if role == 'admin' else 'user' }}" aria-hidden="true"></i><span>{{ role_label }}</span></span>
+        <div class="header-group">
+            {{ icon_btn('clock-rotate-left', t.recent_files, "openModal('recentModal'); loadRecentFiles()") }}
+            {{ icon_btn('star', t.bookmarks, "openModal('bookmarkModal'); loadBookmarks()") }}
+            {{ icon_btn('clipboard', t.clipboard_title, "openModal('clipModal'); loadClipboard()") }}
+        </div>
 
-                <!-- v7.0: 빠른 접근 그룹 -->
-                <div class="header-group">
-                    <button type="button" class="btn btn-outline btn-icon" onclick="openModal('recentModal'); loadRecentFiles()"
-                        data-tooltip="{{ t.recent_files|default('최근 파일') }}" aria-label="{{ t.recent_files|default('최근 파일') }}"><i
-                            class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-outline btn-icon" onclick="openModal('bookmarkModal'); loadBookmarks()"
-                        data-tooltip="{{ t.bookmarks|default('북마크') }}" aria-label="{{ t.bookmarks|default('북마크') }}"><i class="fa-solid fa-star" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-outline btn-icon" onclick="openModal('clipModal'); loadClipboard()"
-                        data-tooltip="{{ t.clipboard|default('클립보드') }}" aria-label="{{ t.clipboard|default('클립보드') }}"><i
-                            class="fa-regular fa-clipboard" aria-hidden="true"></i></button>
-                </div>
-
-                {% if role == 'admin' %}
-                <!-- v7.0: 관리 드롭다운 -->
-                <div class="dropdown" id="adminDropdown">
-                    <button type="button" class="btn btn-outline btn-icon" onclick="toggleDropdown('adminDropdown')"
-                        data-tooltip="{{ t.admin_menu|default('관리 메뉴') }}" aria-label="{{ t.admin_menu|default('관리 메뉴') }}" aria-haspopup="menu" aria-expanded="false"><i class="fa-solid fa-gear" aria-hidden="true"></i></button>
-                    <div class="dropdown-menu" role="menu">
-                        <button type="button" role="menuitem" class="dropdown-item" onclick="openModal('trashModal'); loadTrash(); closeDropdowns()">
-                            <i class="fa-solid fa-trash-can" aria-hidden="true"></i> {{ t.trash|default('휴지통') }}
-                        </button>
-                        <button type="button" role="menuitem" class="dropdown-item"
-                            onclick="openModal('shareListModal'); loadShareLinks(); closeDropdowns()">
-                            <i class="fa-solid fa-link" aria-hidden="true"></i> {{ t.share_links|default('공유 링크') }}
-                        </button>
-                        {% if not go_shell %}
-                        {# 아래 관리 기능은 Python 백엔드 전용 API를 사용한다 (Go 셸에서는 숨김) #}
-                        <button type="button" role="menuitem" class="dropdown-item"
-                            onclick="openModal('sessionsModal'); loadActiveSessions(); closeDropdowns()">
-                            <i class="fa-solid fa-users" aria-hidden="true"></i> {{ t.active_sessions|default('접속자 현황') }}
-                        </button>
-                        {% if user_api_enabled %}
-                        <button type="button" role="menuitem" class="dropdown-item" onclick="openUserManagement(); closeDropdowns()">
-                            <i class="fa-solid fa-users-gear" aria-hidden="true"></i> {{ t.user_management|default('사용자 관리') }}
-                        </button>
-                        {% endif %}
-                        <button type="button" role="menuitem" class="dropdown-item" onclick="openPermissionsModal(); closeDropdowns()">
-                            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> {{ t.folder_permissions|default('폴더 권한') }}
-                        </button>
-                        <button type="button" role="menuitem" class="dropdown-item" onclick="openModal('duplicatesModal'); closeDropdowns()">
-                            <i class="fa-solid fa-clone" aria-hidden="true"></i> {{ t.duplicate_files|default('중복 파일 검사') }}
-                        </button>
-                        <div class="dropdown-divider" role="separator"></div>
-                        <button type="button" role="menuitem" class="dropdown-item"
-                            onclick="openModal('accessDashboardModal'); loadAccessDashboard(); closeDropdowns()">
-                            <i class="fa-solid fa-chart-bar" aria-hidden="true"></i> {{ t.access_dashboard|default('접속 대시보드') }}
-                        </button>
-                        <button type="button" role="menuitem" class="dropdown-item" data-capability="system_stats"
-                            onclick="openModal('systemStatsModal'); loadSystemStats(); closeDropdowns()">
-                            <i class="fa-solid fa-server" aria-hidden="true"></i> {{ t.system_monitoring|default('시스템 모니터링') }}
-                        </button>
-                        <button type="button" role="menuitem" class="dropdown-item"
-                            onclick="openCloudSyncModal(); closeDropdowns()">
-                            <i class="fa-solid fa-cloud" aria-hidden="true"></i> {{ t.cloud_sync|default('클라우드 동기화') }}
-                        </button>
-                        <button type="button" role="menuitem" class="dropdown-item" data-capability="upnp"
-                            onclick="openUpnpModal(); closeDropdowns()">
-                            <i class="fa-solid fa-network-wired" aria-hidden="true"></i> UPnP
-                        </button>
-                        {% endif %}
-                    </div>
-                </div>
+        {% if role == 'admin' %}
+        <div class="dropdown" id="adminDropdown">
+            <button type="button" class="btn-icon" onclick="toggleDropdown('adminDropdown')" title="{{ t.admin_menu }}" aria-label="{{ t.admin_menu }}" aria-expanded="false" aria-controls="adminMenu"><i class="fa-solid fa-gear" aria-hidden="true"></i></button>
+            <div class="dropdown-menu" id="adminMenu">
+                {{ menu_btn('trash-can', t.trash, "openModal('trashModal'); loadTrash(); closeDropdowns()") }}
+                {{ menu_btn('link', t.share_links, "openModal('shareListModal'); loadShareLinks(); closeDropdowns()") }}
+                {{ menu_btn('clipboard-list', t.audit_log, "openAuditLog(); closeDropdowns()") }}
+                {% if not go_shell %}
+                {# 아래 관리 기능은 Python 백엔드 전용 API를 사용한다 (Go 셸에서는 숨김) #}
+                <hr class="dropdown-divider">
+                {{ menu_btn('users', t.active_sessions, "openModal('sessionsModal'); loadActiveSessions(); closeDropdowns()") }}
+                {{ menu_btn('shield-halved', t.folder_permissions, "openPermissionsModal(); closeDropdowns()") }}
+                {{ menu_btn('clone', t.duplicate_files, "openDuplicatesModal(); closeDropdowns()") }}
+                <hr class="dropdown-divider">
+                {{ menu_btn('chart-bar', t.access_dashboard, "openModal('accessDashboardModal'); loadAccessDashboard(); closeDropdowns()") }}
+                {% call menu_btn('server', t.system_monitoring, "openModal('systemStatsModal'); loadSystemStats(); closeDropdowns()") %} data-capability="system_stats" hidden{% endcall %}
+                {{ menu_btn('cloud', t.cloud_sync, "openCloudSyncModal(); closeDropdowns()") }}
+                {% call menu_btn('network-wired', 'UPnP', "openUpnpModal(); closeDropdowns()") %} data-capability="upnp" hidden{% endcall %}
                 {% endif %}
-
-                <!-- v7.0: 설정 그룹 -->
-                <div class="header-group">
-                    <button type="button" class="btn btn-outline btn-icon" onclick="openModal('statsModal'); fetchStats()"
-                        data-tooltip="{{ t.server_status|default('서버 상태') }}" aria-label="{{ t.server_status|default('서버 상태') }}"><i
-                            class="fa-solid fa-chart-line" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-outline btn-icon" onclick="toggleLanguage()"
-                        data-tooltip="{{ t.toggle_language|default('한/영 전환') }}" aria-label="{{ t.toggle_language|default('한/영 전환') }}"><i
-                            class="fa-solid fa-globe" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-outline btn-icon" onclick="toggleTheme()"
-                        data-tooltip="{{ t.toggle_theme|default('테마 변경') }}" aria-label="{{ t.toggle_theme|default('테마 변경') }}"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-outline btn-icon" onclick="openModal('helpModal')"
-                        data-tooltip="{{ t.help|default('도움말') }}" aria-label="{{ t.help|default('도움말') }}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></button>
-                </div>
-
-                <!-- 로그아웃 -->
-                <a href="/logout" class="btn btn-danger btn-icon" data-tooltip="{{ t.logout|default('로그아웃') }}"
-                    aria-label="{{ t.logout|default('로그아웃') }}"
-                    style="display:flex;align-items:center;text-decoration:none"><i
-                        class="fa-solid fa-power-off" aria-hidden="true"></i></a>
-            </nav>
-        </header>
-
-        <!-- v5: Breadcrumb 네비게이션 -->
-        {% if current_path %}
-        <nav class="breadcrumb" aria-label="폴더 경로">
-            <a href="/"><i class="fa-solid fa-home"></i></a>
-            <span class="separator">/</span>
-            {% set path_parts = current_path.split('/') %}
-            {% for i in range(path_parts | length) %}
-            {% if i < path_parts | length - 1 %} <a href="/browse/{% for part in path_parts[:i+1] %}{{ part|urlencode }}{% if not loop.last %}/{% endif %}{% endfor %}">{{ path_parts[i]
-                }}</a>
-                <span class="separator">/</span>
-                {% else %}
-                <span class="current">{{ path_parts[i] }}</span>
-                {% endif %}
-                {% endfor %}
-        </nav>
-        {% elif go_shell %}
-        {# Go 셸: 경로는 요청마다 달라서 boot_state의 스크립트가 클라이언트에서 채운다 #}
-        <nav class="breadcrumb" id="wsBreadcrumb" aria-label="폴더 경로" hidden></nav>
+            </div>
+        </div>
         {% endif %}
+
+        {# 넓은 화면에서는 아이콘 줄로 펼쳐지고, 좁은 화면에서는 메뉴로 접힌다 #}
+        <div class="dropdown collapsible" id="moreDropdown">
+            <button type="button" class="btn-icon" onclick="toggleDropdown('moreDropdown')" title="{{ t.more_menu }}" aria-label="{{ t.more_menu }}" aria-expanded="false" aria-controls="moreMenu"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+            <div class="dropdown-menu" id="moreMenu">
+                {{ menu_btn('chart-line', t.server_status, "openModal('statsModal'); fetchStats(); closeDropdowns()") }}
+                {{ menu_btn('globe', t.toggle_language, "toggleLanguage()") }}
+                <button type="button" class="dropdown-item" onclick="toggleTheme()" title="{{ t.toggle_theme }}"><i class="fa-solid fa-moon" data-theme-icon aria-hidden="true"></i><span>{{ t.toggle_theme }}</span></button>
+                {{ menu_btn('circle-question', t.help, "openModal('helpModal'); closeDropdowns()") }}
+                <hr class="dropdown-divider">
+                <a href="/logout" class="dropdown-item" title="{{ t.logout }}"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i><span>{{ t.logout }}</span></a>
+            </div>
+        </div>
+    </nav>
+</header>
+
+<h1 class="sr-only" id="pageTitle">{{ current_path.split('/')[-1] if current_path else t.home }}</h1>
+<div class="path-row">
+    <nav class="breadcrumb" id="wsBreadcrumb" aria-label="{{ t.folder_path }}">
+        {% if current_path %}
+        {% set path_parts = current_path.split('/') %}
+        <a href="/browse/"><i class="fa-solid fa-house" aria-hidden="true"></i>{{ t.home }}</a>
+        {% for part in path_parts %}
+        <i class="fa-solid fa-chevron-right separator" aria-hidden="true"></i>
+        {% if not loop.last %}
+        <a href="/browse/{{ path_parts[:loop.index]|join('/')|urlencode }}">{{ part }}</a>
+        {% else %}
+        <span class="current" aria-current="page">{{ part }}</span>
+        {% endif %}
+        {% endfor %}
+        {% else %}
+        {# Go 셸은 경로가 요청마다 달라 app-list.js의 fillGoShellPath가 다시 채운다 #}
+        <span class="current" aria-current="page"><i class="fa-solid fa-house" aria-hidden="true"></i>{{ t.home }}</span>
+        {% endif %}
+    </nav>
+    {% if current_path %}
+    <a href="/zip/{{ current_path|urlencode }}" class="btn btn-outline btn-sm" title="{{ t.zip_download }}"><i class="fa-solid fa-file-zipper" aria-hidden="true"></i>ZIP</a>
+    {% elif go_shell %}
+    <a id="wsZipLink" href="/browse/" class="btn btn-outline btn-sm" title="{{ t.zip_download }}" hidden><i class="fa-solid fa-file-zipper" aria-hidden="true"></i>ZIP</a>
+    {% endif %}
+    <button type="button" class="btn-icon" id="newTabBtn" title="{{ t.new_folder_tab }}" aria-label="{{ t.new_folder_tab }}"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+</div>
+<nav class="tab-bar" id="tabBar" aria-label="{{ t.folder_tabs }}" hidden></nav>

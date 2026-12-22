@@ -1,0 +1,162 @@
+{% from "partials/dialog_macros.html" import dialog %}
+
+{% call dialog('trashModal', t.trash, 'trash-can', t.close, 'wide') %}
+<div class="dialog-body" id="trashList"></div>
+<div class="dialog-foot">
+    <button type="button" class="btn btn-danger" id="emptyTrashBtn" onclick="emptyTrash()" disabled>{{ t.empty_trash }}</button>
+</div>
+{% endcall %}
+
+{% call dialog('shareListModal', t.share_link_list, 'link', t.close, 'wide') %}
+<div class="dialog-body" id="shareList"></div>
+{% endcall %}
+
+{% call dialog('createShareModal', t.create_share_link, 'link', t.close) %}
+<div class="dialog-body">
+    <p class="muted wrap-anywhere" id="sharePathDisplay"></p>
+    <form id="shareForm" class="dialog-body" style="padding:0;overflow:visible" onsubmit="event.preventDefault(); createShareLink()">
+        <div class="field">
+            <label for="shareHours">{{ t.expiry_time }}</label>
+            <select id="shareHours" class="input">
+                <option value="1">{{ t.expiry_1h }}</option>
+                <option value="6">{{ t.expiry_6h }}</option>
+                <option value="24" selected>{{ t.expiry_24h }}</option>
+                <option value="72">{{ t.expiry_3d }}</option>
+                <option value="168">{{ t.expiry_7d }}</option>
+                <option value="720">{{ t.expiry_30d }}</option>
+            </select>
+        </div>
+        <div class="field-row">
+            <div class="field">
+                <label for="sharePassword">{{ t.password_optional }}</label>
+                <input type="text" id="sharePassword" class="input" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+                <label for="shareMaxDownloads">{{ t.max_downloads_optional }}</label>
+                <input type="number" id="shareMaxDownloads" class="input" min="1" max="1000000" inputmode="numeric" placeholder="{{ t.unlimited }}">
+            </div>
+        </div>
+        <button type="submit" hidden></button>
+    </form>
+    <div class="share-result" id="generatedLink" hidden>
+        <div class="field">
+            <label for="shareLinkInput">{{ t.share_link }}</label>
+            <input type="text" id="shareLinkInput" class="input" readonly aria-describedby="shareFacts">
+            <span class="muted" id="shareFacts"></span>
+        </div>
+        <p class="notice warning" id="shareLocalWarning" hidden><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>{{ t.share_local_warning }}</span></p>
+        <div class="dialog-tools">
+            <button type="button" class="btn" id="copyShareBtn" onclick="copyShareLink()"><i class="fa-solid fa-copy" aria-hidden="true"></i>{{ t.copy_link }}</button>
+            <button type="button" class="btn btn-outline" id="nativeShareBtn" onclick="nativeShare()" hidden><i class="fa-solid fa-share-nodes" aria-hidden="true"></i>{{ t.share_with_app }}</button>
+        </div>
+    </div>
+</div>
+<div class="dialog-foot">
+    <button type="button" class="btn btn-outline" data-close-dialog>{{ t.close }}</button>
+    <button type="button" class="btn" id="createShareBtn" onclick="createShareLink()">{{ t.create_link }}</button>
+</div>
+{% endcall %}
+
+{% call dialog('versionsModal', t.file_versions, 'clock-rotate-left', t.close) %}
+<div class="dialog-body">
+    <p class="muted wrap-anywhere" id="versionTargetPath"></p>
+    <div id="versionList"></div>
+</div>
+{% endcall %}
+
+{% call dialog('auditLogModal', t.audit_log, 'clipboard-list', t.close, 'wide') %}
+<div class="dialog-body" id="auditLogList"></div>
+<div class="dialog-foot">
+    <div class="dialog-tools push" id="auditPager" hidden>
+        <button type="button" class="btn-icon" id="auditPrev" onclick="loadAuditLog(auditPage - 1)" title="{{ t.previous }}" aria-label="{{ t.previous }}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+        <span id="auditPageText" role="status"></span>
+        <button type="button" class="btn-icon" id="auditNext" onclick="loadAuditLog(auditPage + 1)" title="{{ t.next }}" aria-label="{{ t.next }}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+    </div>
+    <button type="button" class="btn btn-outline" onclick="loadAuditLog(1)">{{ t.refresh }}</button>
+    <a href="/api/audit_log/export" class="btn btn-outline"><i class="fa-solid fa-download" aria-hidden="true"></i>{{ t.csv_export }}</a>
+</div>
+{% endcall %}
+
+{% if not go_shell %}
+{# ---------- Python 백엔드 전용 ---------- #}
+{% call dialog('sessionsModal', t.active_sessions, 'users', t.close) %}
+<div class="dialog-body">
+    <p class="muted" id="sessionCount" role="status"></p>
+    <div id="sessionsList"></div>
+</div>
+<div class="dialog-foot"><button type="button" class="btn btn-outline" onclick="loadActiveSessions()">{{ t.refresh }}</button></div>
+{% endcall %}
+
+{% call dialog('accessDashboardModal', t.access_dashboard, 'chart-bar', t.close, 'wide') %}
+<div class="dialog-body" id="accessDashboardContent"></div>
+<div class="dialog-foot"><button type="button" class="btn btn-outline" onclick="loadAccessDashboard()">{{ t.refresh }}</button></div>
+{% endcall %}
+
+{% call dialog('systemStatsModal', t.system_monitoring, 'server', t.close) %}
+<div class="dialog-body" id="systemStatsContent"></div>
+<div class="dialog-foot"><button type="button" class="btn btn-outline" onclick="loadSystemStats()">{{ t.refresh }}</button></div>
+{% endcall %}
+
+{% call dialog('duplicatesModal', t.duplicate_files, 'clone', t.close, 'wide') %}
+<div class="dialog-body">
+    <div class="dialog-tools">
+        <button type="button" class="btn btn-sm" id="startScanBtn" onclick="startDuplicateScan()"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>{{ t.start_scan }}</button>
+        <button type="button" class="btn btn-outline btn-sm" id="cancelScanBtn" onclick="cancelDuplicateScan()" hidden>{{ t.stop_scan }}</button>
+        <span class="muted" id="duplicateProgress" role="status"></span>
+    </div>
+    <div id="duplicatesList"></div>
+</div>
+<div class="dialog-foot">
+    <button type="button" class="btn btn-outline push" id="selectCopiesBtn" onclick="selectDuplicateCopies()" hidden>{{ t.select_copies }}</button>
+    <button type="button" class="btn btn-danger" id="deleteDuplicatesBtn" onclick="deleteSelectedDuplicates()" disabled>{{ t.delete_selected }}</button>
+</div>
+{% endcall %}
+
+{% call dialog('permissionsModal', t.folder_permissions, 'shield-halved', t.close, 'wide') %}
+<div class="dialog-body" id="permissionsList"></div>
+<div class="dialog-foot"><button type="button" class="btn" onclick="addPermission()"><i class="fa-solid fa-plus" aria-hidden="true"></i>{{ t.add_permission }}</button></div>
+{% endcall %}
+
+{% call dialog('cloudSyncModal', t.cloud_sync, 'cloud', t.close, 'wide', closedby='closerequest') %}
+<div class="dialog-body">
+    <div id="cloudGoogleStatus"></div>
+    <div class="dialog-tools">
+        <button type="button" class="btn btn-outline btn-sm" onclick="connectGoogleDrive()"><i class="fa-brands fa-google-drive" aria-hidden="true"></i>{{ t.connect_google_drive }}</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="disconnectGoogleDrive()">{{ t.disconnect }}</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="runCloudSync('upload')"><i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>{{ t.upload }}</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="runCloudSync('download')"><i class="fa-solid fa-cloud-arrow-down" aria-hidden="true"></i>{{ t.download }}</button>
+        <button type="button" class="btn btn-outline btn-sm" id="cancelCloudBtn" onclick="cancelCloudJob()" hidden>{{ t.cancel_job }}</button>
+    </div>
+    <h2 class="section-title" style="margin:8px 0 0">{{ t.connection_settings }}</h2>
+    <div class="field"><label for="cloudGoogleClientId">Client ID</label><input id="cloudGoogleClientId" class="input" type="text" autocomplete="off" spellcheck="false"></div>
+    <div class="field"><label for="cloudGoogleClientSecret">Client Secret</label><input id="cloudGoogleClientSecret" class="input" type="password" autocomplete="new-password" aria-describedby="cloudSecretHint"><span class="muted" id="cloudSecretHint">{{ t.cloud_secret_hint }}</span></div>
+    <div class="field"><label for="cloudGoogleFolderId">{{ t.drive_folder_id }}</label><input id="cloudGoogleFolderId" class="input" type="text" autocomplete="off" spellcheck="false"></div>
+    <div class="field">
+        <label for="cloudGoogleConflictPolicy">{{ t.on_conflict }}</label>
+        <select id="cloudGoogleConflictPolicy" class="input">
+            <option value="skip">{{ t.conflict_skip }}</option>
+            <option value="rename">{{ t.conflict_rename }}</option>
+            <option value="overwrite">{{ t.conflict_overwrite }}</option>
+            <option value="dry_run">{{ t.conflict_dry_run }}</option>
+        </select>
+    </div>
+    <div>
+        <label class="check-label"><input id="cloudGoogleEnabled" type="checkbox"><span>{{ t.cloud_enable }}</span></label>
+        <label class="check-label"><input id="cloudGoogleClearSecret" type="checkbox"><span>{{ t.cloud_clear_secret }}</span></label>
+    </div>
+</div>
+<div class="dialog-foot"><button type="button" class="btn" onclick="saveCloudConfig(this)">{{ t.save }}</button></div>
+{% endcall %}
+
+{% call dialog('upnpModal', t.upnp_title, 'network-wired', t.close) %}
+<div class="dialog-body">
+    <p class="muted">{{ t.upnp_hint }}</p>
+    <div id="upnpStatus"></div>
+</div>
+<div class="dialog-foot">
+    <button type="button" class="btn btn-outline push" onclick="loadUpnpStatus()">{{ t.refresh }}</button>
+    <button type="button" class="btn btn-outline" onclick="changeUpnp('unmap', this)">{{ t.upnp_unmap }}</button>
+    <button type="button" class="btn" onclick="changeUpnp('map', this)">{{ t.upnp_map }}</button>
+</div>
+{% endcall %}
+{% endif %}

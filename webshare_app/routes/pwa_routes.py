@@ -13,7 +13,7 @@ MANIFEST = {
     "start_url": "/",
     "display": "standalone",
     "background_color": "#f8fafc",
-    "theme_color": "#6366f1",
+    "theme_color": "#4f46e5",
     "icons": [
         {
             "src": "/static/logo.png",
@@ -42,8 +42,10 @@ def service_worker():
 def service_worker_script() -> str:
     """Service worker source (shared with the Go UI shell renderer)."""
     from config import APP_VERSION
+    from webshare_app.core.static_assets import APP_ASSETS, asset_url, bundle_version
 
-    cache_version = f"webshare-v{APP_VERSION}"
+    cache_version = f"webshare-v{APP_VERSION}-{bundle_version()}"
+    app_assets = ",\n            ".join(f"'{asset_url(path)}'" for path in APP_ASSETS)
     return f"""
 const CACHE_NAME = '{cache_version}';
 const OFFLINE_URL = '/offline.html';
@@ -53,11 +55,7 @@ self.addEventListener('install', (event) => {{
         caches.open(CACHE_NAME).then((cache) => cache.addAll([
             OFFLINE_URL,
             '/static/logo.png',
-            '/static/css/app.css',
-            '/static/js/app-core.js',
-            '/static/js/app-modals.js',
-            '/static/js/app-upload.js',
-            '/static/js/app-bootstrap.js',
+            {app_assets},
             '/static/vendor/fontawesome/css/all.min.css',
             '/static/vendor/fontawesome/webfonts/fa-solid-900.woff2',
             '/static/vendor/fontawesome/webfonts/fa-regular-400.woff2',
@@ -92,10 +90,11 @@ self.addEventListener('fetch', (event) => {{
         event.respondWith(
             caches.match(event.request).then((response) => (
                 response || fetch(event.request).then((networkResponse) => {{
-                    return caches.open(CACHE_NAME).then((cache) => {{
-                        cache.put(event.request, networkResponse.clone());
-                        return networkResponse;
-                    }});
+                    // 오류 응답을 캐시하면 다음 업데이트까지 깨진 화면이 남는다
+                    if (!networkResponse.ok) return networkResponse;
+                    const copy = networkResponse.clone();
+                    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)));
+                    return networkResponse;
                 }})
             ))
         );
@@ -111,13 +110,17 @@ OFFLINE_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WebShare Offline</title>
+  <meta name="color-scheme" content="light dark">
+  <title>오프라인 - WebShare Pro</title>
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; background: #f8fafc; color: #0f172a; display: grid; min-height: 100vh; place-items: center; }
+    body { margin: 0; font-family: system-ui, sans-serif; line-height: 1.6; background: #f8fafc; color: #0f172a; display: grid; min-height: 100dvh; place-items: center; }
     main { max-width: 28rem; padding: 2rem; text-align: center; }
+    h1 { font-size: 1.25rem; }
+    button { min-height: 44px; padding: 0 1.25rem; border: 0; border-radius: 8px; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    @media (prefers-color-scheme: dark) { body { background: #0f172a; color: #f1f5f9; } }
   </style>
 </head>
-<body><main><h1>오프라인 상태입니다</h1><p>네트워크가 복구되면 WebShare Pro를 다시 사용할 수 있습니다.</p></main></body>
+<body><main><h1>서버에 연결할 수 없습니다</h1><p>이 기기의 네트워크와 WebShare 서버가 켜져 있는지 확인하세요.</p><button type="button" onclick="location.reload()">다시 시도</button></main></body>
 </html>"""
 
 

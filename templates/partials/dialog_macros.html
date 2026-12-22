@@ -1,0 +1,11 @@
+{# 대화상자 공통 틀: 제목(aria-labelledby)과 닫기 버튼을 항상 갖춘다.
+   바닥 버튼은 호출하는 쪽이 .dialog-foot로 넣는다. #}
+{% macro dialog(id, title, icon, close_label, size='', closedby='any') -%}
+<dialog id="{{ id }}" class="ws-dialog {{ size }}" closedby="{{ closedby }}" aria-labelledby="{{ id }}Title">
+    <div class="dialog-head">
+        <h1 class="dialog-title" id="{{ id }}Title"><i class="fa-solid fa-{{ icon }}" aria-hidden="true"></i><span>{{ title }}</span></h1>
+        <button type="button" class="btn-icon" data-close-dialog title="{{ close_label }}" aria-label="{{ close_label }}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    {{ caller() }}
+</dialog>
+{%- endmacro %}

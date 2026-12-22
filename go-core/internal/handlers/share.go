@@ -194,7 +194,7 @@ func shareFail(w http.ResponseWriter, r *http.Request, status int, msg string) {
 		writeJSON(w, status, map[string]any{"success": false, "error": msg})
 		return
 	}
-	writeShareHTML(w, status, "접근 불가 - WebShare Pro", "접근 불가", "<p>"+html.EscapeString(msg)+"</p>")
+	writeShareHTML(w, status, "접근 불가 - WebShare Pro", "접근 불가", "<p>"+html.EscapeString(msg)+"</p><p>파일이 필요하면 링크를 보낸 사람에게 새 링크를 요청하세요.</p>")
 }
 
 // sharePasswordPage renders the password challenge: the password-form HTML
@@ -211,31 +211,48 @@ func sharePasswordPage(w http.ResponseWriter, r *http.Request, htmlStatus int, e
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "error": errMsg})
 		return
 	}
-	errBlock := ""
-	if errMsg != "" {
-		errBlock = "<div class=\"error\">" + html.EscapeString(errMsg) + "</div>"
-	}
 	writeShareHTML(w, htmlStatus, "비밀번호 필요 - WebShare Pro", "비밀번호 필요",
-		"<p>이 파일에 접근하려면 비밀번호가 필요합니다.</p>"+errBlock+
-			"<form method=\"post\">"+
-			"<input type=\"password\" name=\"password\" placeholder=\"비밀번호를 입력하세요\" required autofocus>"+
-			"<button type=\"submit\">확인</button></form>")
+		"<p>이 파일에 접근하려면 비밀번호가 필요합니다. 링크를 보낸 사람에게 받은 비밀번호를 입력하세요.</p>"+
+			passwordFormHTML("", errMsg, "파일 받기"))
+}
+
+// shareCSS is a small copy of the app.css tokens: these pages must also render
+// when the binary runs without --static-dir, so nothing external is loaded.
+const shareCSS = `:root{color-scheme:light dark;--bg:#f8fafc;--card:#fff;--text:#0f172a;--muted:#475569;--border:#cbd5e1;--control:#64748b;--primary:#4f46e5;--error:#b91c1c;--error-bg:#fef2f2}
+@media (prefers-color-scheme:dark){:root{--bg:#0f172a;--card:#1e293b;--text:#f1f5f9;--muted:#cbd5e1;--border:#334155;--control:#94a3b8;--primary:#a5b4fc;--error:#fecaca;--error-bg:#451a1f}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:var(--bg);color:var(--text);font-family:system-ui,"Malgun Gothic",sans-serif;line-height:1.6}
+main{width:100%;max-width:400px;padding:32px 24px;border:1px solid var(--border);border-radius:12px;background:var(--card)}
+h1{margin:0 0 8px;font-size:1.25rem;line-height:1.4}
+p{margin:0 0 16px;word-break:keep-all;color:var(--muted);overflow-wrap:anywhere}
+label{display:block;margin-bottom:6px;font-weight:600}
+input,button{width:100%;min-height:44px;padding:0 12px;border-radius:8px;font:inherit}
+input{margin-bottom:16px;border:1px solid var(--control);background:var(--bg);color:var(--text)}
+button{border:0;background:#4f46e5;color:#fff;font-weight:600;cursor:pointer}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.error{margin-bottom:16px;padding:10px 12px;border-radius:8px;background:var(--error-bg);color:var(--error)}`
+
+// passwordFormHTML is the shared password form of the login and share pages.
+func passwordFormHTML(action, errMsg, submit string) string {
+	errBlock, invalid := "", ""
+	if errMsg != "" {
+		errBlock = `<div class="error" id="error" role="alert">` + html.EscapeString(errMsg) + `</div>`
+		invalid = ` aria-invalid="true" aria-describedby="error"`
+	}
+	return errBlock + `<form method="post"` + action + `><label for="password">비밀번호</label>` +
+		`<input type="password" id="password" name="password" required autofocus` + invalid + `>` +
+		`<button type="submit">` + submit + `</button></form>`
 }
 
 // writeShareHTML writes a minimal standalone page (no template engine).
 func writeShareHTML(w http.ResponseWriter, status int, title, heading, body string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte("<!DOCTYPE html><html lang=\"ko\"><head>" +
-		"<meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">" +
-		"<title>" + html.EscapeString(title) + "</title>" +
-		"<style>*{box-sizing:border-box}body{font-family:sans-serif;background:#f1f5f9;min-height:100vh;display:flex;justify-content:center;align-items:center;margin:0}" +
-		".card{background:#fff;padding:40px;border-radius:20px;box-shadow:0 25px 50px rgba(0,0,0,.2);text-align:center;max-width:400px;width:90%}" +
-		"h2{color:#1e293b;margin-bottom:10px}p{color:#64748b}" +
-		"input{width:100%;padding:15px;border:2px solid #e2e8f0;border-radius:12px;font-size:1rem;margin-bottom:15px}" +
-		"button{width:100%;padding:15px;background:#6366f1;color:#fff;border:none;border-radius:12px;font-size:1rem;font-weight:600;cursor:pointer}" +
-		".error{color:#ef4444;font-size:.9rem;margin-bottom:15px}</style></head><body>" +
-		"<div class=\"card\"><h2>" + html.EscapeString(heading) + "</h2>" + body + "</div></body></html>"))
+	_, _ = w.Write([]byte(`<!DOCTYPE html><html lang="ko"><head>` +
+		`<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
+		`<meta name="robots" content="noindex"><title>` + html.EscapeString(title) + `</title>` +
+		`<style>` + shareCSS + `</style></head><body><main><h1>` + html.EscapeString(heading) +
+		`</h1>` + body + `</main></body></html>`))
 }
 
 // handleShareAccess mirrors access_share_link (public: no login, no IP gate).

@@ -8,8 +8,10 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 
 
 def _read_scripts():
-    return (ROOT_DIR / "templates" / "partials" / "scripts.html").read_text(
-        encoding="utf-8"
+    # 화면 로직은 static/js로 옮겨졌다 (scripts.html은 로더 태그만 가진다)
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT_DIR / "static" / "js").glob("app-*.js"))
     )
 
 
@@ -20,10 +22,6 @@ def test_folder_download_routes_to_zip():
     assert "(isDir ? '/zip/' : '/download/')" in body
     # 컨텍스트 메뉴 다운로드가 폴더 여부를 전달한다
     assert "downloadItem(ctxTarget.path, ctxTarget.type === 'folder')" in body
-    boot = (ROOT_DIR / "templates" / "partials" / "boot_state.html").read_text(
-        encoding="utf-8"
-    )
-    assert "return downloadItem(path, isDir);" in boot
 
 
 def test_clear_selection_resets_batch_state():

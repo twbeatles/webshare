@@ -336,6 +336,22 @@ func (st *Store) Update(id string, fn func(s *Session)) {
 	}
 }
 
+// existingAncestor mirrors _existing_ancestor: a folder upload targets
+// subfolders that do not exist yet, so free space is measured on the nearest
+// existing parent.
+func existingAncestor(dir string) string {
+	for {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir
+		}
+		dir = parent
+	}
+}
+
 // Reserve mirrors reserve_upload_disk_space.
 func (st *Store) Reserve(directory string, required int64, reservationID string) (bool, string, string) {
 	if required < 0 {
@@ -352,7 +368,7 @@ func (st *Store) Reserve(directory string, required int64, reservationID string)
 		}
 		reservationID = "upload-" + id
 	}
-	free, err := freeDiskBytes(scope)
+	free, err := freeDiskBytes(existingAncestor(scope))
 	if err != nil {
 		return false, "디스크 여유 공간 확인 실패", ""
 	}

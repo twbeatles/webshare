@@ -57,6 +57,8 @@ def verify_chunk_file(path: str, expected_hex: str) -> bool:
         for block in iter(lambda: handle.read(SAVE_IO_CHUNK_SIZE), b""):
             digest.update(block)
     return digest.hexdigest() == str(expected_hex).lower()
+
+
 UPLOAD_STATUS_ACTIVE = "active"
 UPLOAD_STATUS_COMPLETING = "completing"
 UPLOAD_STATUS_COMPLETED = "completed"
@@ -108,6 +110,17 @@ def estimate_file_storage_size(file_storage) -> int:
     return 0
 
 
+def _existing_ancestor(directory: str) -> str:
+    """폴더 업로드는 아직 없는 하위 폴더로 들어오므로 있는 상위에서 용량을 잰다."""
+    current = directory
+    while not os.path.isdir(current):
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return current
+
+
 def reserve_upload_disk_space(
     directory: str, required_bytes: int, reservation_id: str = ""
 ) -> tuple[bool, str, str]:
@@ -118,7 +131,7 @@ def reserve_upload_disk_space(
     scope = _reservation_scope(directory)
     reservation_key = reservation_id or f"upload-{uuid.uuid4().hex}"
     try:
-        free_bytes = int(shutil.disk_usage(scope).free)
+        free_bytes = int(shutil.disk_usage(_existing_ancestor(scope)).free)
     except Exception as exc:
         return False, f"디스크 여유 공간 확인 실패: {exc}", ""
 

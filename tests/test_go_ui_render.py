@@ -1,5 +1,6 @@
 """Go backend web UI shells rendered from the real templates (audit ISSUE-003)."""
 
+import html
 import json
 import re
 
@@ -33,10 +34,11 @@ def test_browse_shell_has_placeholders_and_no_template_syntax(tmp_path):
     assert "window.WS_HLS_ENABLED = false" in admin
     assert not re.search(r"\{\{|\{%", admin)
     # Go-supported admin tools stay, Python-only ones are left out.
-    assert "openModal('trashModal')" in admin
+    assert "openModal('trashModal')" in html.unescape(admin)
     assert "loadActiveSessions(); closeDropdowns()" not in admin
     assert "openPermissionsModal(); closeDropdowns()" not in admin
-    assert "handleCtx('encrypt')" not in admin
+    assert 'data-ctx="encrypt"' not in admin
+    assert 'data-ctx="share"' in admin
 
 
 def test_guest_shells_differ_by_upload_permission(tmp_path):

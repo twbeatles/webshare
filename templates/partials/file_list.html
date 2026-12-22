@@ -1,103 +1,49 @@
-<main id="fileContainer" class="card" role="main">
-            <ul class="file-list" id="fileList" aria-label="{{ t.file_list|default('파일 목록') }}">
-                {% if current_path %}
-                {% set parent_path = '/'.join(current_path.split('/')[:-1]) %}
-                {% set parent_link = '/' if parent_path == '' else '/browse/' + parent_path %}
-                <li class="file-item parent-folder" tabindex="0" role="link" data-href="{{ parent_link }}">
-                    <div class="file-icon folder"><i class="fa-solid fa-turn-up"></i></div>
-                    <div class="file-info">
-                        <div class="file-name">{{ t.parent_folder|default('.. (상위 폴더)') }}</div>
-                    </div>
-                </li>
-                {% endif %}
+<main id="fileContainer" class="card">
+    {# 행은 app-list.js가 /api/list로 그린다. 첫 응답 전에는 자리 표시만 보인다. #}
+    <ul class="file-list" id="fileList" tabindex="-1" aria-label="{{ t.file_list }}" aria-busy="true">
+        {% for _ in range(6) %}
+        <li class="skeleton-row" aria-hidden="true"><span></span><span></span></li>
+        {% endfor %}
+    </ul>
+    <noscript><p class="empty-state">{{ t.needs_javascript }}</p></noscript>
+</main>
+<div class="pager">
+    <span class="muted" id="listPaginationText" role="status"></span>
+    <button type="button" id="loadMoreBtn" class="btn btn-outline btn-sm" hidden>{{ t.load_more }}</button>
+</div>
+<div class="storage">
+    <div class="storage-line"><span><i class="fa-solid fa-hard-drive" aria-hidden="true"></i> {{ t.storage_status }}</span><span id="diskText">{{ t.calculating }}</span></div>
+    <div class="meter" id="diskMeter" aria-hidden="true"><span></span></div>
+</div>
 
-                {% for item in items %}
-                <li class="file-item data-item" tabindex="0" role="listitem" data-path="{{ item.rel_path|e }}"
-                    data-name="{{ item.name|e }}" data-type="{{ item.type|e }}" data-size="{{ item.raw_size }}"
-                    data-date="{{ item.raw_mtime }}" data-ext="{{ item.ext|e }}"
-                    data-is-dir="{{ 'true' if item.is_dir else 'false' }}"
-                    data-capabilities='{{ item.capabilities|default({})|tojson|safe }}'>
-
-                    <input type="checkbox" class="file-check" value="{{ item.name }}"
-                        data-file-action="toggle-batch" aria-label="{{ item.name }} 선택">
-
-                    <div class="file-icon {{ 'folder' if item.is_dir else '' }}" aria-hidden="true">
-                        {% if item.is_dir %}<i class="fa-solid fa-folder" style="color:var(--folder)"></i>
-                        {% elif item.type == 'image' %}<i class="fa-solid fa-image" style="color:#ec4899"></i>
-                        {% elif item.type == 'video' %}<i class="fa-solid fa-film" style="color:#8b5cf6"></i>
-                        {% elif item.type == 'audio' %}<i class="fa-solid fa-music" style="color:#ec4899"></i>
-                        {% elif item.type == 'archive' %}<i class="fa-solid fa-file-zipper" style="color:#6366f1"></i>
-                        {% elif item.ext == '.pdf' %}<i class="fa-solid fa-file-pdf" style="color:#ef4444"></i>
-                        {% elif item.ext in ['.doc', '.docx'] %}<i class="fa-solid fa-file-word"
-                            style="color:#2563eb"></i>
-                        {% elif item.ext in ['.xls', '.xlsx'] %}<i class="fa-solid fa-file-excel"
-                            style="color:#16a34a"></i>
-                        {% elif item.ext in ['.ppt', '.pptx'] %}<i class="fa-solid fa-file-powerpoint"
-                            style="color:#ea580c"></i>
-                        {% elif item.ext == '.py' %}<i class="fa-brands fa-python" style="color:#3b82f6"></i>
-                        {% elif item.ext == '.js' %}<i class="fa-brands fa-js" style="color:#facc15"></i>
-                        {% elif item.ext in ['.html', '.htm'] %}<i class="fa-brands fa-html5" style="color:#f97316"></i>
-                        {% elif item.ext == '.css' %}<i class="fa-brands fa-css3-alt" style="color:#06b6d4"></i>
-                        {% elif item.ext == '.json' %}<i class="fa-solid fa-code" style="color:#a855f7"></i>
-                        {% elif item.ext in ['.md', '.markdown'] %}<i class="fa-brands fa-markdown"
-                            style="color:#64748b"></i>
-                        {% elif item.type == 'text' %}<i class="fa-solid fa-file-code" style="color:#64748b"></i>
-                        {% else %}<i class="fa-solid fa-file" style="color:#94a3b8"></i>{% endif %}
-                    </div>
-
-                    {% if item.type == 'image' %}<img src="/download/{{ item.rel_path }}" class="preview"
-                        style="display:none;" loading="lazy" alt="{{ item.name }}">{% endif %}
-
-                    <div class="file-info" data-file-action="open">
-                        <div class="file-name">{{ item.name }}</div>
-                        <div class="file-meta">{{ item.size }} • {{ item.mod_time }}</div>
-                    </div>
-
-                    <div class="file-actions">
-                        {% if item.type == 'text' and item.capabilities.edit %}
-                        <button type="button" class="btn-icon btn-outline"
-                            data-file-action="edit"
-                            aria-label="편집"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>
-                        {% endif %}
-                        <button type="button" class="btn-icon btn-outline"
-                            data-file-action="download" aria-label="다운로드"><i
-                                class="fa-solid fa-download" aria-hidden="true"></i></button>
-                        {% if item.capabilities.delete and not item.is_dir %}
-                        <button type="button" class="btn-icon btn-danger"
-                            data-file-action="delete" aria-label="삭제"><i
-                                class="fa-solid fa-trash" aria-hidden="true"></i></button>
-                        {% endif %}
-                    </div>
-                </li>
-                {% endfor %}
-                {% if not items and not go_shell %}
-                <div class="empty-state">
-                    <i class="fa-solid fa-folder-open"></i>
-                    <p>폴더가 비어있습니다</p>
-                    <p class="subtitle">파일을 드래그하거나 업로드 버튼을 클릭하세요</p>
-                </div>
-                {% endif %}
-            </ul>
-        </main>
-        <div id="listPaginationBar" style="display:flex; justify-content:center; align-items:center; gap:10px; margin-top:14px;">
-            <span id="listPaginationText" style="font-size:0.85rem; color:var(--text-secondary);"></span>
-            <button type="button" id="loadMoreBtn" class="btn btn-outline" style="display:none; padding:8px 14px; height:auto;">
-                {{ t.load_more|default('더 보기') }}
-            </button>
+<div class="dock">
+    {% if can_modify %}
+    <section class="upload-tray" id="uploadTray" aria-labelledby="uploadTitle" hidden>
+        <div class="upload-head">
+            <h2 id="uploadTitle"></h2>
+            <button type="button" class="btn-icon" id="collapseUploadBtn" aria-expanded="true" aria-controls="uploadItems" title="{{ t.toggle_details }}" aria-label="{{ t.toggle_details }}"><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+            <button type="button" class="btn-icon" id="closeUploadBtn" title="{{ t.close }}" aria-label="{{ t.close }}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         </div>
-
-        <div class="disk-info" style="margin-top:20px; font-size:0.8rem; opacity:0.8;" role="status">
-            <div style="display:flex; justify-content:space-between;">
-                <span><i class="fa-solid fa-hard-drive"></i> {{ t.storage_status|default('저장소 상태') }}</span>
-                <span id="diskText">{{ t.calculating|default('계산 중...') }}</span>
-            </div>
-            <div class="disk-bar" aria-hidden="true">
-                <div id="diskFill" class="disk-fill"></div>
-            </div>
-        </div>
-
-        {% if can_modify %}
-        <div style="text-align:center; margin-top:20px; font-size:0.8rem; opacity:0.6;">
-            <i class="fa-solid fa-circle-info"></i> {{ t.upload_drag_hint_footer|default('폴더나 파일을 화면에 드래그하여 업로드하세요.') }}
-        </div>
-        {% endif %}
+        <div class="upload-summary"><span id="uploadBytes"></span><span id="uploadSpeed"></span></div>
+        <div class="meter" id="uploadMeter" role="progressbar" aria-labelledby="uploadTitle" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+        <ul class="upload-items" id="uploadItems"></ul>
+    </section>
+    {% endif %}
+    <div class="dock-bar" id="clipboardBar" role="region" aria-label="{{ t.paste }}" hidden>
+        <span class="dock-text" id="clipboardText"></span>
+        <button type="button" class="btn btn-sm" id="pasteBtn">{{ t.paste_here }}</button>
+        <button type="button" class="btn-icon" id="clearClipboardBtn" title="{{ t.cancel }}" aria-label="{{ t.cancel }}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="dock-bar" id="batchBar" role="region" aria-label="{{ t.selection_actions }}" hidden>
+        <span class="dock-text" id="batchCount" role="status"></span>
+        {% macro batch(action, icon, label) -%}
+        <button type="button" class="btn btn-ghost compact" data-batch="{{ action }}" title="{{ label }}"><i class="fa-solid fa-{{ icon }}" aria-hidden="true"></i><span>{{ label }}</span></button>
+        {%- endmacro %}
+        {{ batch('select-all', 'check-double', t.select_all) }}
+        {{ batch('download', 'download', t.download) }}
+        {{ batch('copy', 'copy', t['copy']) }}
+        {{ batch('cut', 'scissors', t.cut) }}
+        {{ batch('trash', 'trash-can', t.delete) }}
+        <button type="button" class="btn-icon" data-batch="clear" title="{{ t.deselect_all }}" aria-label="{{ t.deselect_all }}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+</div>

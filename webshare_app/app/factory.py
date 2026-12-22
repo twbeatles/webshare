@@ -103,6 +103,10 @@ def create_app():
     from security.csrf import generate_csrf_token
 
     app.jinja_env.globals["csrf_token"] = generate_csrf_token
+
+    from webshare_app.core.static_assets import asset_url
+
+    app.jinja_env.globals["asset_url"] = asset_url
     from utils.api_errors import (
         api_error,
         api_request_id,

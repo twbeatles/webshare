@@ -1,39 +1,35 @@
-<div id="drop-zone" aria-hidden="true"><i class="fa-solid fa-cloud-arrow-up"
-            style="font-size:4rem; margin-bottom:20px;"></i>폴더나 파일을 여기에 놓으세요</div>
-    <div id="toast-container" aria-live="polite"></div>
+<a class="skip-link" href="#fileList">{{ t.skip_to_files }}</a>
+<div id="drop-zone" aria-hidden="true"><i class="fa-solid fa-cloud-arrow-up"></i><span>{{ t.drop_here }}</span></div>
+<div id="toast-container" role="region" aria-label="{{ t.notifications }}" popover="manual"></div>
 
-    <div id="ctxMenu" class="context-menu" role="menu" aria-hidden="true">
-        <button type="button" class="ctx-item" id="ctxDownload" role="menuitem" onclick="handleCtx('download')"><i
-                class="fa-solid fa-download" aria-hidden="true"></i> 다운로드</button>
-        <button type="button" class="ctx-item" id="ctxRename" role="menuitem" onclick="handleCtx('rename')"><i class="fa-solid fa-pen" aria-hidden="true"></i>
-            이름 변경</button>
-        <button type="button" class="ctx-item" role="menuitem" onclick="handleCtx('info')"><i
-                class="fa-solid fa-circle-info" aria-hidden="true"></i> 상세 정보</button>
-        <button type="button" class="ctx-item" role="menuitem" onclick="handleCtx('bookmark')"><i
-                class="fa-solid fa-star" aria-hidden="true"></i> 북마크 추가</button>
-        <!-- v7.0: 새로운 메뉴 항목 -->
-        <button type="button" class="ctx-item" role="menuitem" onclick="handleCtx('tag')"><i class="fa-solid fa-tag" aria-hidden="true"></i> 태그
-            추가</button>
-        <button type="button" class="ctx-item" role="menuitem" onclick="handleCtx('memo')"><i
-                class="fa-solid fa-note-sticky" aria-hidden="true"></i> 메모</button>
-        <button type="button" class="ctx-item" id="ctxFavorite" role="menuitem" onclick="handleCtx('favorite')"
-            style="display:none"><i class="fa-solid fa-folder-heart" aria-hidden="true"></i> 즐겨찾기</button>
-        {% if role == 'admin' %}
-        <button type="button" class="ctx-item" id="ctxShare" role="menuitem" onclick="handleCtx('share')"><i class="fa-solid fa-link" aria-hidden="true"></i>
-            공유 링크</button>
-        <button type="button" class="ctx-item" id="ctxUnzip" role="menuitem" onclick="handleCtx('unzip')"
-            style="display:none"><i class="fa-solid fa-box-open" aria-hidden="true"></i> 압축 해제</button>
-        {% if not go_shell %}
-        <button type="button" class="ctx-item" id="ctxEncrypt" role="menuitem" onclick="handleCtx('encrypt')"><i
-                class="fa-solid fa-lock" aria-hidden="true"></i> 암호화</button>
-        <button type="button" class="ctx-item" id="ctxDecrypt" role="menuitem" onclick="handleCtx('decrypt')"
-            style="display:none"><i class="fa-solid fa-unlock" aria-hidden="true"></i> 복호화</button>
-        {% endif %}
-        <button type="button" class="ctx-item" id="ctxTrash" role="menuitem" onclick="handleCtx('trash')"><i
-                class="fa-solid fa-trash-can" aria-hidden="true"></i> 휴지통으로</button>
-        {% endif %}
-        <button type="button" class="ctx-item danger" id="ctxDelete" role="menuitem" onclick="handleCtx('delete')"><i
-                class="fa-solid fa-trash" aria-hidden="true"></i> 영구 삭제</button>
-    </div>
-
-    <div class="container">
+{# 항목 메뉴: 보일 항목은 권한과 종류에 따라 app-list.js의 CTX_ACTIONS가 정한다 #}
+{% macro ctx(action, icon, label, extra='') -%}
+<button type="button" class="ctx-item {{ extra }}" role="menuitem" tabindex="-1" data-ctx="{{ action }}"><i class="fa-solid fa-{{ icon }}" aria-hidden="true"></i><span>{{ label }}</span></button>
+{%- endmacro %}
+<div id="ctxMenu" class="context-menu" role="menu" aria-labelledby="ctxTitle">
+    <div class="ctx-title" id="ctxTitle" role="presentation"></div>
+    {{ ctx('open', 'arrow-up-right-from-square', t.open) }}
+    {{ ctx('reveal', 'folder-open', t.open_location) }}
+    {{ ctx('download', 'download', t.download) }}
+    {{ ctx('zipPreview', 'list', t.view_contents) }}
+    {% if role == 'admin' %}{{ ctx('share', 'link', t.create_share_link) }}{% endif %}
+    <div class="ctx-divider" role="separator"></div>
+    {{ ctx('rename', 'pen', t.rename) }}
+    {{ ctx('copy', 'copy', t['copy']) }}
+    {{ ctx('cut', 'scissors', t.cut) }}
+    {% if role == 'admin' %}
+    {{ ctx('unzip', 'box-open', t.unzip) }}
+    {% if not go_shell %}
+    {{ ctx('encrypt', 'lock', t.encrypt) }}
+    {{ ctx('decrypt', 'unlock', t.decrypt) }}
+    {% endif %}
+    {% endif %}
+    <div class="ctx-divider" role="separator"></div>
+    {{ ctx('bookmark', 'star', t.add_bookmark) }}
+    {{ ctx('tag', 'tag', t.manage_tags) }}
+    {{ ctx('memo', 'note-sticky', t.file_memo) }}
+    {% if role == 'admin' %}{{ ctx('versions', 'clock-rotate-left', t.file_versions) }}{% endif %}
+    {{ ctx('info', 'circle-info', t.file_info) }}
+    <div class="ctx-divider" role="separator"></div>
+    {{ ctx('trash', 'trash-can', t.move_to_trash, 'danger') }}
+</div>

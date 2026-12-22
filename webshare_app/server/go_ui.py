@@ -20,6 +20,8 @@ import os
 import sys
 from pathlib import Path
 
+from webshare_app.core.static_assets import asset_url
+
 CSRF_PLACEHOLDER = "__WS_CSRF__"
 PATH_PLACEHOLDER = "__WS_PATH_JSON__"
 
@@ -47,6 +49,7 @@ def _environment(templates_dir: Path):
         autoescape=select_autoescape(["html", "xml"]),
     )
     env.globals["csrf_token"] = lambda: CSRF_PLACEHOLDER
+    env.globals["asset_url"] = asset_url
     return env
 
 

@@ -28,6 +28,13 @@ func TestOwnerMatching(t *testing.T) {
 	}
 }
 
+func TestReserveNewSubfolder(t *testing.T) {
+	st := NewStore()
+	if ok, msg, _ := st.Reserve(filepath.Join(t.TempDir(), "new", "sub"), 1024, ""); !ok {
+		t.Fatalf("reserve in a folder that does not exist yet: %s", msg)
+	}
+}
+
 func TestReserveRelease(t *testing.T) {
 	st := NewStore()
 	dir := t.TempDir()

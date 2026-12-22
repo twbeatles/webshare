@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="robots" content="noindex">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
+    <title>{% block title %}{% endblock %} - WebShare Pro</title>
+    <link rel="icon" href="/static/logo.png">
+    <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css">
+    <link rel="stylesheet" href="{{ asset_url('css/app.css') }}">
+</head>
+
+<body>
+    <main class="auth-page">
+        <div class="card auth-card">{% block card %}{% endblock %}</div>
+    </main>
+</body>
+
+</html>

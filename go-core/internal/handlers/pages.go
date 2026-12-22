@@ -20,7 +20,6 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
-	"html"
 	"net/http"
 	"strings"
 )
@@ -52,15 +51,8 @@ func wantsBrowserHTML(r *http.Request) bool {
 // matches writeShareHTML (share password page) so both minimal Go pages
 // look like one product.
 func writeLoginHTML(w http.ResponseWriter, status int, errMsg string) {
-	errBlock := ""
-	if errMsg != "" {
-		errBlock = "<div class=\"error\">" + html.EscapeString(errMsg) + "</div>"
-	}
 	writeShareHTML(w, status, "로그인 - WebShare Pro", "WebShare Pro",
-		"<p>비밀번호를 입력하세요.</p>"+errBlock+
-			"<form method=\"post\" action=\"/\">"+
-			"<input type=\"password\" name=\"password\" placeholder=\"비밀번호를 입력하세요\" required autofocus>"+
-			"<button type=\"submit\">로그인</button></form>")
+		passwordFormHTML(` action="/"`, errMsg, "로그인"))
 }
 
 // writeBrowseHTML serves the minimal file-browser shell. The listing

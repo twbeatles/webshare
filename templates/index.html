@@ -1,15 +1,20 @@
 {% extends "base.html" %}
 
 {% block body %}
-{% include "partials/drop_context.html" %}
+{% include "partials/boot_state.html" %}
 {% if not logged_in %}
 {% include "partials/login.html" %}
 {% else %}
-{% include "partials/header.html" %}
-{% include "partials/toolbar.html" %}
-{% include "partials/boot_state.html" %}
-{% include "partials/file_list.html" %}
-{% endif %}
+{% include "partials/drop_context.html" %}
+<div class="container">
+    {% include "partials/header.html" %}
+    {% include "partials/toolbar.html" %}
+    {% include "partials/file_list.html" %}
+</div>
 {% include "partials/modals.html" %}
+{% if role == 'admin' %}
+{% include "partials/modals_admin.html" %}
+{% endif %}
+{% endif %}
 {% include "partials/scripts.html" %}
 {% endblock %}

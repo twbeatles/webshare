@@ -1,0 +1,18 @@
+# Keep the build context lean and secret-free (PROJECT_AUDIT ISSUE-001/008).
+.git
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_tmp/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+.tox/
+.venv/
+venv/
+.gitignore
+webshare_config.json
+webshare_users.json
+*.log
+updates/

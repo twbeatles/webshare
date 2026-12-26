@@ -692,16 +692,22 @@ def test_par11_backend_selection_contract(monkeypatch):
 
 
 # --------------------------------------------------------------------------
-# PAR-12: Docker serves the Python stack (explicit, not assumed)
+# PAR-12: Docker serves Go-first through the supervisor (explicit, not assumed)
 # --------------------------------------------------------------------------
 
 
-def test_par12_docker_entrypoint_serves_python_stack():
+def test_par12_docker_entrypoint_serves_go_first_stack():
     import pathlib
 
     text = pathlib.Path("docker_entrypoint.py").read_text(encoding="utf-8")
-    assert "build_composed_wsgi_app" in text
-    assert "make_server" in text
-    assert "webshare-core" not in text
-    assert "go_process" not in text
+    assert "start_server" in text
+    assert "WEBSHARE_SERVER_BACKEND" in text
+    assert "webshare-core" in text
+    assert "build_composed_wsgi_app" not in text
+    assert "make_server" not in text
     assert "WEBSHARE_FOLDER" in text and "/data" in text
+
+    dockerfile = pathlib.Path("Dockerfile").read_text(encoding="utf-8").lower()
+    assert "golang" in dockerfile
+    assert "go build" in dockerfile
+    assert "webshare-core" in dockerfile

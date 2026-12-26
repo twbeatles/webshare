@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 import zipfile
 
 from flask import jsonify, request, session
@@ -44,6 +45,11 @@ from .path_utils import (
 
 # 압축 해제 전 디스크 여유 검사 버퍼 (선언된 해제 크기 + 버퍼가 여유보다 크면 거부)
 UNZIP_FREE_SPACE_BUFFER_BYTES = 100 * 1024 * 1024
+
+
+def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
+    """ZIP 멤버가 심볼릭링크인지 외부 속성으로 판별한다 (ISSUE-002)."""
+    return stat.S_ISLNK((info.external_attr >> 16) & 0o170000)
 
 
 @file_bp.route("/upload/<path:folderpath>", methods=["POST"])
@@ -646,7 +652,8 @@ def unzip_file(path):
             MAX_UNCOMPRESSED_SIZE = 50 * 1024 * 1024 * 1024  # 50GB Limit
             MAX_RATIO = 100  # 100x Compression Ratio Limit
 
-            for member in zf.namelist():
+            for info in zf.infolist():
+                member = info.filename
                 member_path = os.path.normpath(os.path.join(extract_to, member))
 
                 # Zip Slip Check
@@ -662,8 +669,18 @@ def unzip_file(path):
                         }
                     ), 400
 
+                # 심볼릭링크 멤버 거부: 해제 과정에서 링크가 생기면 이후 멤버가
+                # 링크를 경유해 대상 밖으로 기록될 수 있다 (ISSUE-002).
+                if _is_zip_symlink(info):
+                    logger.add(f"ZIP 심볼릭링크 멤버 거부: {member}", "WARN")
+                    return jsonify(
+                        {
+                            "success": False,
+                            "error": f'보안 위협 감지: 심볼릭링크 "{member}"',
+                        }
+                    ), 400
+
                 # Zip Bomb Check
-                info = zf.getinfo(member)
                 if info.file_size > 0:
                     total_uncompressed_size += info.file_size
                     if total_uncompressed_size > MAX_UNCOMPRESSED_SIZE:
@@ -705,8 +722,30 @@ def unzip_file(path):
                     {"success": False, "error": "디스크 여유 공간이 부족합니다."}
                 ), 507
 
+            # 멤버 단위 수동 해제: extractall은 심볼릭링크를 그대로 만들고
+            # Unix 권한 비트를 살리므로, 일반 파일만 기록 직전 realpath로
+            # 최종 containment를 재확인한다 (ISSUE-002).
             try:
-                zf.extractall(extract_to)
+                os.makedirs(extract_to, exist_ok=True)
+                extract_real = os.path.realpath(extract_to)
+                for info in zf.infolist():
+                    target = os.path.realpath(
+                        os.path.join(extract_to, info.filename)
+                    )
+                    if target != extract_real and not target.startswith(
+                        extract_real + os.sep
+                    ):
+                        raise ValueError(
+                            f"invalid zip member path: {info.filename}"
+                        )
+                    if info.is_dir():
+                        os.makedirs(target, exist_ok=True)
+                    else:
+                        parent = os.path.dirname(target)
+                        if parent:
+                            os.makedirs(parent, exist_ok=True)
+                        with zf.open(info, "r") as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
             except Exception:
                 shutil.rmtree(extract_to, ignore_errors=True)
                 raise

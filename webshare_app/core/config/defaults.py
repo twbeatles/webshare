@@ -5,9 +5,9 @@ import os
 # ==========================================
 # 앱 정보
 # ==========================================
-APP_TITLE = "WebShare Pro v7.4.5"
+APP_TITLE = "WebShare Pro v7.5.0"
 
-APP_VERSION = "7.4.5"
+APP_VERSION = "7.5.0"
 
 CONFIG_FILE = "webshare_config.json"
 

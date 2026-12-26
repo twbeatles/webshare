@@ -91,6 +91,9 @@ env/
 
 # Go build outputs (rebuilt locally)
 go-core/*.exe
+# Local build outputs at repo root (rebuilt locally, never committed)
+# e.g. webshare-core.exe / testprobe.exe from manual Go builds
+/*.exe
 
 # Local fixed build output (do not commit)
 dist-fixed/

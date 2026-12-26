@@ -150,6 +150,16 @@ def run_smoke_check() -> int:
                     )
                     return 1
 
+        if getattr(sys, "frozen", False):
+            # 동결 번들은 Go 바이너리를 동봉하므로 존재를 확인한다
+            # (PROJECT_AUDIT ISSUE-003). 소스 실행은 개발 중 Go 미빌드 상태가
+            # 정상이므로 건너뛴다.
+            from webshare_app.server.go_process import find_binary
+
+            if not find_binary():
+                safe_print("SMOKE_FAIL go core binary missing")
+                return 1
+
         safe_print(f"SMOKE_OK {APP_TITLE}")
         return 0
     except Exception as exc:
@@ -212,6 +222,19 @@ def main(argv: list[str] | None = None):
                 ]
             )
         )
+
+    # 단일 인스턴스 가드: 같은 공유 폴더를 두 프로세스가 열면 JSON 상태가
+    # last-writer-wins로 유실된다 (PROJECT_AUDIT ISSUE-005).
+    from webshare_app.core.instance_lock import (
+        InstanceLockError,
+        acquire_shared_folder_lock,
+    )
+
+    try:
+        acquire_shared_folder_lock(conf.get("folder"))
+    except InstanceLockError as exc:
+        safe_print(f"[ERROR] {exc}")
+        sys.exit(2)
 
     configure_windows_dpi()
 

@@ -15,4 +15,7 @@ services:
       WEBSHARE_ADMIN_PASSWORD: ${WEBSHARE_ADMIN_PASSWORD:-}
       WEBSHARE_GUEST_PASSWORD: ${WEBSHARE_GUEST_PASSWORD:-}
       WEBSHARE_SECRET_KEY: ${WEBSHARE_SECRET_KEY:-}
+      # Python-only features (cloud sync, HLS transcoding, etc.) need the
+      # Python backend: uncomment the next line to force it.
+      # WEBSHARE_SERVER_BACKEND: python
     restart: unless-stopped

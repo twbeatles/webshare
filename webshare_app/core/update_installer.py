@@ -199,14 +199,15 @@ def apply_staged_update(
 ) -> None:
     """Replace the installed executable with the staged update and smoke-test it.
 
-    Smoke coverage (known gap, PROJECT_AUDIT section 5): the post-replace
-    check runs only ``[target, --smoke]`` — the Flask ``test_client``
-    probes (``/healthz``, ``/readyz``, one static asset). It does NOT
-    verify the Go core binary (presence/version), the active config
-    (bind host/TLS settings), or the full static-asset set, so
-    Go/config/asset combination failures are not detected here. Pass a
-    custom ``smoke_runner`` to extend coverage. On smoke failure the
-    previous target is restored from backup.
+    Smoke coverage (residual gap, PROJECT_AUDIT section 5): the post-replace
+    check runs ``[target, --smoke]`` — the Flask ``test_client`` probes
+    (``/healthz``, ``/readyz``, one static asset) plus, for frozen bundles,
+    the Go core binary presence check in ``main.run_smoke_check``
+    (PROJECT_AUDIT ISSUE-003). It does NOT verify the active config (bind
+    host/TLS settings) or the full static-asset set, so config/asset
+    combination failures are not detected here. Pass a custom
+    ``smoke_runner`` to extend coverage. On smoke failure the previous target
+    is restored from backup.
     """
     target_path = Path(target).resolve()
     staged_path = Path(staged).resolve()

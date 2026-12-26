@@ -255,11 +255,17 @@ def complete_chunk_upload(session_id):
                 f"Chunk upload committed before post-processing failure: {target_path}",
                 "WARN",
             )
-            _finish_upload_session_success(
-                session_id,
-                temp_dir=temp_dir,
-                committed_filename=os.path.basename(target_path),
-            )
+            try:
+                _finish_upload_session_success(
+                    session_id,
+                    temp_dir=temp_dir,
+                    committed_filename=os.path.basename(target_path),
+                )
+            except Exception:
+                # 파일은 이미 확정되었다. 세션 확정이 재차 실패하면 세션은
+                # 만료 정리 대상이 되지만 커밋된 파일은 유지된다
+                # (PROJECT_AUDIT ISSUE-007).
+                pass
         else:
             with upload_session_lock:
                 current = UPLOAD_SESSIONS.get(session_id)
@@ -267,6 +273,18 @@ def complete_chunk_upload(session_id):
                     current["status"] = "active"
             _cleanup_upload_session(session_id, temp_dir=temp_dir)
         logger.add(f"Chunk complete error: {exc}", "ERROR")
+        if committed:
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "error": "chunk upload merge failed",
+                        "committed": True,
+                        "filename": os.path.basename(target_path),
+                    }
+                ),
+                500,
+            )
         return jsonify({"success": False, "error": "chunk upload merge failed"}), 500
 
 

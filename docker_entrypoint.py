@@ -7,15 +7,16 @@ import atexit
 import os
 import threading
 
-from werkzeug.serving import make_server
-
 from webshare_app.core.config import conf
 from webshare_app.core.log_manager import logger
 from webshare_app.server import (
-    build_composed_wsgi_app,
     ensure_runtime_initialized,
+    get_server_bind_info,
+    get_server_startup_error,
     start_periodic_cleanup,
+    start_server,
     stop_periodic_cleanup,
+    stop_server,
 )
 from webshare_app.utils.helpers import cleanup_upload_temp_dirs
 
@@ -62,6 +63,18 @@ def main():
                 "WARN",
             )
 
+    # 단일 인스턴스 가드 (PROJECT_AUDIT ISSUE-005).
+    from webshare_app.core.instance_lock import (
+        InstanceLockError,
+        acquire_shared_folder_lock,
+    )
+
+    try:
+        acquire_shared_folder_lock(folder)
+    except InstanceLockError as exc:
+        logger.add(f"Docker 시작 거부: {exc}", "ERROR")
+        raise SystemExit(f"[ERROR] {exc}") from exc
+
     cleanup_upload_temp_dirs(folder)
     ensure_runtime_initialized()
 
@@ -87,12 +100,31 @@ def main():
     except Exception:
         pass
 
-    _, wsgi_app = build_composed_wsgi_app()
-    logger.add(f"Docker server start: http://{host}:{port}")
+    # Go-first supervisor path, same rule as native runs (ISSUE-001): the Go
+    # core serves when its binary resolves (/app/webshare-core in the image),
+    # otherwise the Python backend thread takes over automatically.
+    # WEBSHARE_SERVER_BACKEND=python forces the Python backend (needed for
+    # Python-only features such as cloud sync or HLS transcoding).
+    if not start_server(wait_ready=True, timeout=30.0):
+        logger.add(
+            f"Docker server start failed: {get_server_startup_error()}", "ERROR"
+        )
+        raise SystemExit(1)
 
-    http_server = make_server(host, port, wsgi_app, threaded=True)
-    atexit.register(http_server.server_close)
-    http_server.serve_forever()
+    info = get_server_bind_info()
+    logger.add(
+        f"Docker server start: {info.get('proto', 'http')}://"
+        f"{info.get('host', host)}:{info.get('port', port)} "
+        f"(backend={info.get('backend', '?')})"
+    )
+
+    # Park the entrypoint: the server lives in a supervised child/thread.
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_server()
 
 
 if __name__ == "__main__":

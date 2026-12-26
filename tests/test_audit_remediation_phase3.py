@@ -89,7 +89,7 @@ def test_webdav_cleanup_reachable_from_periodic_cleanup_path():
 def test_version_single_source():
     from webshare_app.core.config.defaults import APP_TITLE, APP_VERSION
 
-    assert APP_VERSION == "7.4.5"
+    assert APP_VERSION == "7.5.0"
     assert APP_VERSION in APP_TITLE
 
     main_doc = (ROOT_DIR / "main.py").read_text(encoding="utf-8")
@@ -105,19 +105,19 @@ def test_version_single_source():
 
 
 # 문서 정합성: Docker는 Python 백엔드 직접 서빙임을 README에 명시
-def test_docker_docs_state_python_backend():
+def test_docker_docs_state_go_first_backend():
     readme_ko = (ROOT_DIR / "README.md").read_text(encoding="utf-8")
-    assert "docker_entrypoint.py" in readme_ko
-    assert "Python 백엔드" in readme_ko
+    assert "Docker" in readme_ko
+    assert "WEBSHARE_SERVER_BACKEND" in readme_ko
 
     readme_en = (ROOT_DIR / "README_EN.md").read_text(encoding="utf-8")
-    assert "docker_entrypoint.py" in readme_en
-    assert "Python backend" in readme_en
+    assert "Docker" in readme_en
+    assert "WEBSHARE_SERVER_BACKEND" in readme_en
 
     dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
-    assert "golang" not in dockerfile.lower()
-    assert "go build" not in dockerfile.lower()
+    assert "golang" in dockerfile.lower()
+    assert "go build" in dockerfile.lower()
 
     entrypoint = (ROOT_DIR / "docker_entrypoint.py").read_text(encoding="utf-8")
-    assert "go_process" not in entrypoint
-    assert "make_server" in entrypoint
+    assert "start_server" in entrypoint
+    assert "make_server" not in entrypoint

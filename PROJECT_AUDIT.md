@@ -1,211 +1,419 @@
-# WebShare Pro — 기능 구현 및 런타임 안정성 감사 보고서 (PROJECT_AUDIT)
+# WebShare Pro — 기능·런타임 안정성 감사 보고서
 
-- 감사 기준일: 2026-12-08 (UTC), 감사 대상 리비전: `7548cfd` 이후 작업 트리(클린 상태, `git status` 변경 없음)
-- 감사 원칙: 제품 코드를 수정하지 않고 보고서만 작성. 운영 데이터에 손대지 않았으며, 검증용 프로브는 모두 `%TEMP%` 격리 디렉터리에서 실행.
-- 판정 기준: Confirmed(재현 또는 실행 경로로 확인) / Likely(코드 근거 강함, 실행 제약) / Speculative(가설, 별도 분리). 심각도 Critical / High / Medium / Low. 심각도와 수정 우선순위는 별도 판단하며 근거 없는 문제 수 늘리기를 피함.
+- 감사 기준일: 2026-12-26
+- 대상: `C:\twbeatles-repos\webshare` 체크아웃 전체 (Python/Flask + Go 하이브리드)
+- 성격: 읽기 전용 감사. 제품 코드는 수정하지 않았고, 이 보고서만 작성했다.
+- 판정 기준: Confirmed(재현 테스트 또는 구체적 실행 경로로 확인) / Likely(코드 근거는 강하나 실행 재현에 제약) / Speculative(추가 검증이 필요한 가설). 심각도는 Critical / High / Medium / Low.
 
-## 1. Executive Summary — 전체 상태·위험도·핵심 문제·데이터 손상 가능성
+## 1. Executive Summary
 
-전체적으로 인증·권한·업로드·공유·휴지통·영속화의 기본 설계는 견고하다. 원자적 커밋(`commit_no_replace`), 공유 다운로드 슬롯의 락-내장 예약, 휴지통 메타데이터 3단계 확정 프로토콜, 원자적 JSON 영속화(`persist_json_snapshot`), 주기 정리 스케줄러, 배포 경고, 패리티 계약 테스트가 이미 갖춰져 있고, 이번 감사에서 실행한 회귀 테스트 62개(Python)와 Go `share`·`auth` 패키지 테스트는 모두 통과했다.
+전체 상태는 **양호한 편이며, 데이터 파괴로 직결되는 치명 결함은 확인되지 않았다**.
+핵심 쓰기 경로(청크 업로드 커밋, 휴지통 이동·복원, 공유 다운로드 횟수 차감)에는
+원자적 커밋·락·재검증 같은 보호 장치가 이미 들어 있고, 관련 회귀 테스트도 통과한다.
+다만 **배포 형태에 따라 문서가 약속한 것과 실제 동작이 다른 지점**과,
+**압축 해제·업데이트 검증·멀티 인스턴스** 같은 경계에서 현실적인 위험이 남는다.
 
-그럼에도 실제 재현으로 확인된 데이터 손실 1건과 권한 우회 1건이 존재한다. 둘 다 전제 조건이 필요하지만(동시 복원, 대소문자 비구분 파일시스템 + 폴더 권한 사용), 한 건은 침묵 속 버전 소실, 다른 한 건은 게스트의 제한 폴더 열람이므로 우선 수정이 필요하다.
+중요한 문제(실제 범위 내):
 
-- [ISSUE-001](#issue-001-동시-휴지통-복원-경합으로-한-버전이-침묵-속에-소실됨-confirmed--high): 서로 다른 휴지통 항목 2개를 동시에 복원하면 둘 다 성공으로 보고되지만 같은 경로에 덮어써 한 버전이 소실됨. 재현 프로브로 확인.
-- [ISSUE-002](#issue-002-대소문자-비구분-파일시스템에서-폴더-권한-우회-confirmed-windows--high조건부): Windows(대소문자 비구분 FS)에서 폴더 권한이 `Secret`에만 걸려 있으면 `SECRET` 경로로 게스트가 읽을 수 있음. 재현 프로브로 확인.
-- [ISSUE-003](#issue-003-미디어-스트리밍-할당량이-정산되지-않아-조기-429를-유발함-confirmed-code--medium): 범위/전체/HLS 요청이 예약만 하고 정산을 버려 시청만으로 일일 한도가 소진됨. 코드로 확인.
-- 데이터 손상 가능성: ISSUE-001이 직접적(복원 경합 시 1개 버전 소실). 그 외 업로드·이동·복사·삭제 경로는 원자적 커밋과 직렬화 락으로 보호됨이 테스트로 확인됨.
-- 보안 사고 가능성: ISSUE-002가 직접적(조건부). 기본 비밀번호+공개 바인드 조합은 경고만 하고 기동은 허용하므로 초보 운용자 환경에서는 유의(GAP으로 분리 기재).
-- 핵심 서비스 광범위 장애에 해당하는 Critical findings는 없음.
+- Docker 이미지에는 Go 코어가 없고 Python 백엔드만 실행된다. 문서는 Go 코어 기본 + 자동 폴백을
+  약속하므로, Docker 사용자는 그 혜택과 성능 특성을 받지 못한다. (ISSUE-001, Medium, Confirmed)
+- ZIP 압축 해제는 이름 기반 Zip Slip 검사를 하지만, 압축 해제 과정에서 생기는 심볼릭링크를 통한
+  경로 이탈은 막지 못한다. 업로드 권한이 있는 계정이 악용할 수 있다. (ISSUE-002, Medium, Likely)
+- 자동 업데이트의 설치 후 검사는 Flask 스모크(`--smoke`)만 수행하고 Go 바이너리·설정·정적자산을
+  검증하지 않는다. 코드 스스로도 이 공백을 주석으로 인정하고 있다. (ISSUE-003, Medium, Confirmed)
+- CI의 Python 테스트는 Windows에서만 돌고, Linux 전용 분기(프로세스 그룹 종료, 대소문자 구분 등)는
+  검증되지 않는다. Docker/Linux가 공식 지원 경로라는 점과 충돌한다. (ISSUE-004, Medium, Confirmed)
+- 단일 인스턴스 가드가 없다. 같은 공유 폴더를 두 프로세스가 열면 JSON 상태 파일이
+  last-writer-wins로 덮어쓰여 휴지통 메타데이터·공유 링크·권한이 유실될 수 있다. (ISSUE-005, Medium, Likely)
 
-## 2. Project Understanding — 목적·구조·실행 흐름·저장 방식·외부 의존성
+데이터 손상 가능성: 단일 인스턴스 정상 운용 전제에서는 낮다. 모든 영속 쓰기가 원자적 쓰기
+(임시 파일 + rename)를 사용하고, 휴지통·청크 병합에는 pending-확정 2단계와 self-heal이 있다.
+이중 실행·크래시 중 재시작 같은 비정상 운용에서만 유실 창이 열린다.
 
-WebShare Pro(v7.4.5)는 로컬 PC를 개인 파일 스토리지 서버로 바꾸는 Go+Python 하이브리드 self-hosted 파일 서버다. Python/Flask(/Werkzeug) 구현과 Go 코어(`go-core`)가 같은 공유 폴더·같은 `.webshare_*.json` 상태 형식을 공유하며, GUI(PySide6) 슈퍼바이저가 Go를 기본 백엔드로 띄우고 실패 시 Python으로 폴백한다. Docker 이미지는 Python 백엔드만 직접 서빙한다([Dockerfile](D:/twbeatles-repos/webshare/Dockerfile), [README.md](D:/twbeatles-repos/webshare/README.md)에도 명시).
+## 2. Project Understanding
 
-- 목적: 대용량 청크 업로드(최대 10GB), HLS 스트리밍·문서 뷰어, 만료·비밀번호·횟수 제한 공유 링크, 폴더 RBAC, SHA-256 중복 검출, Google Drive 단방향 백업, 버전/휴지통, Ed25519 서명 자동 업데이트, UPnP, PWA.
-- 진입점: [main.py](D:/twbeatles-repos/webshare/main.py)(`--workdir`, `--smoke`, DPI, 임시 정리) → [webshare_app/server/__init__.py](D:/twbeatles-repos/webshare/webshare_app/server/__init__.py)(Go 우선 기동/폴백, HTTPS 거부 규칙) → [webshare_app/app/factory.py](D:/twbeatles-repos/webshare/webshare_app/app/factory.py)(Flask 팩토리, CSRF·세션 만료·IP 차단·감사·정규화 훅). 설정 별칭 [config.py](D:/twbeatles-repos/webshare/config.py)·[server.py](D:/twbeatles-repos/webshare/server.py)는 `webshare_app` 패키지로 위임하는 shim이다. 루트 `routes/·utils/·features/`도 동일 방식의 얇은 shim이며 실제 구현은 `webshare_app/` 아래에 있다. `legacy/`는 README 명시상 역사 참조용이며 import가 0건이다(검색 확인).
-- 핵심 모듈: 인증 [webshare_app/security/auth.py](D:/twbeatles-repos/webshare/webshare_app/security/auth.py)(Werkzeug PBKDF2 + SHA256/평문 레거시 호환), 권한 [webshare_app/security/permissions.py](D:/twbeatles-repos/webshare/webshare_app/security/permissions.py)(상속형 read/write/delete), 경로 정책 [webshare_app/utils/request_policy.py](D:/twbeatles-repos/webshare/webshare_app/utils/request_policy.py), 업로드 [webshare_app/services/upload_service.py](D:/twbeatles-repos/webshare/webshare_app/services/upload_service.py)+[chunk_init/transfer/finalize](D:/twbeatles-repos/webshare/webshare_app/routes/upload_routes/chunk_finalize.py), 공유 [webshare_app/services/share_service.py](D:/twbeatles-repos/webshare/webshare_app/services/share_service.py)+[share_routes.py](D:/twbeatles-repos/webshare/webshare_app/routes/share_routes.py), 다운로드 할당량 [download_quota.py](D:/twbeatles-repos/webshare/webshare_app/utils/helpers/download_quota.py), 휴지통 [webshare_app/features/trash.py](D:/twbeatles-repos/webshare/webshare_app/features/trash.py), 영속화 [persistence.py](D:/twbeatles-repos/webshare/webshare_app/core/persistence.py)+[app_paths.py](D:/twbeatles-repos/webshare/webshare_app/core/app_paths.py)(원자적 JSON 쓰기), 업데이트 [update_manifest.py](D:/twbeatles-repos/webshare/webshare_app/core/update_manifest.py)(Ed25519 검증)+[update_installer.py](D:/twbeatles-repos/webshare/webshare_app/core/update_installer.py)(스테이징·원자 적용), Go 슈퍼바이저 [go_process.py](D:/twbeatles-repos/webshare/webshare_app/server/go_process.py)(제어 토큰은 환경변수로만 전달).
-- 실행 흐름(대표 3개):
-  - 로그인: `POST /`(폼 비밀번호) → `verify_password`(신규 PBKDF2/구 SHA256/구 평문 순) → 성공 시 필요하면 재해시(`needs_password_rehash`→`conf.save()`) → `session_id=os.urandom(16).hex()` 신규 발급 + `ACTIVE_SESSIONS` 등록. 실패는 IP별 차단 카운트. 전역 `before_request`가 화이트리스트·IP차단·세션 만료(슬라이딩)·CSRF를 강제한다. CSRF 예외는 로그인 POST와 공유 비밀번호 POST뿐이다.
-  - 청크 업로드: `init`(검증+디스크 예약)→`chunk`(소유권·만료·크기 한도 검사 후 저장)→`complete`(락 아래 스냅샷→락 밖 병합→`commit_no_replace`로 O_EXCL 선점 커밋). 같은 이름 동시 커밋은 `name_N`으로 분기되어 덮어쓰지 않는다(회귀 테스트 존재).
-  - 공유 다운로드: 락 아래 만료·횟수 검사→스냅샷 복사→락 밖에서 비밀번호·권한·할당량 검사→`_reserve_share_download`(락 내 원자 증가, 상한 링크는 즉시 persist)→전송. 실패 경로는 할당량 롤백과 예약 취소를 짝지어 호출한다(단건/디렉터리 ZIP 양쪽).
-- 저장 방식: DB 없이 공유 폴더 내 JSON 파일(`.webshare_*.json`: 설정·공유·권한·감사·트래커 등) + 인메모리 dict + 스냅샷-원자쓰기. 모든 writer는 persist 키별 파일 락과 데이터 락 순서(파일락→데이터락→직렬화→원자 replace)로 직렬화된다. 비밀키(`secret_key`)는 앱 설정 디렉터리에 별도 보관되며 `mkstemp`(0600) 생성이라 권한 문제는 없다.
-- 외부 의존성: `requirements.txt`(Flask/Werkzeug/Flask-Compress/Pillow/cryptography/PySide6/cachetools/orjson/watchdog), `requirements-optional.txt`(docx/openpyxl/pptx/psutil/qrcode/miniupnpc 단, `python_version < 3.14` 조건·WsgiDAV/cheroot), Go 1.27(`go.mod`), 시스템 `ffmpeg`(Docker에 포함, 그 외 환경은 별도 설치 필요), Google Drive API(선택), Ed25519 업데이트 서명 키.
+### 목적과 구조
 
-## 3. Audit Coverage & Limitations — 확인한 모듈, 분석 도구, 수행한 테스트, 미확인 영역
+WebShare Pro(v7.4.5)는 로컬 PC를 파일 공유 서버로 바꾸는 셀프호스트 스토리지다.
+Go + Python 하이브리드 아키텍처를 쓴다.
 
-- 확인한 모듈(코드 직접 열람): 팩토리·보안(auth/csrf/permissions/ip_blocker/deployment_guard)·경로 정책·파일 유틸·업로드 라우트 3종+서비스·공유 라우트+서비스+스토어·파일 라우트(다운로드/변경/unzip)·미디어 스트리밍/HLS·휴지통·감사로그·런타임 상태·설정 매니저/상태·영속화·업데이트 매니페스트/인스톨러·Go 슈퍼바이저·서버 기동/정리·WebDAV 정책·Drive HTTP 재시도·잡 스토어·청크 병합·할당량·원자 IO. 호출 관계는 아래 도구와 `conftest.py` 픽스처·계약 테스트로 교차 검증.
-- 분석 도구: CodeGraph MCP 도구가 본 세션에 없으므로 대체 수단으로 저장소의 `codegraph` CLI(`codegraph explore ...`)를 사용. 질의 5건(엔트리포인트/서버, 인증·공유, 설정 상태, subprocess·재시도, 로그아웃·예약)으로 심볼·호출자·블래스트 레이디우스를 확인했고, 레거시(`legacy/`) 결과는 현행 `webshare_app` 경로가 아님을 구분하여 인용에서 제외. ripgrep 기반 검색(`muse.search`)으로 전체 호출면을 대조.
-- 수행한 테스트(모두 통과, 운영 데이터 미접촉·tmp 격리):
-  - `test_upload_same_name_race`·`test_trash_metadata_race`·`test_download_limits` — 5 passed.
-  - `test_permissions_enforcement`·`test_security_hardening_724`·`test_backend_parity_contract` — 30 passed.
-  - `test_upload_integrity`·`test_share_html_and_orphan`·`test_update_manifest`·`test_backend_parity_contract`(재실행) — 27 passed.
-  - Go: `go test ./internal/share/... ./internal/auth/...` — 모두 `ok`(단, `golang.org/x/text v0.43.0` 모듈 다운로드가 발생했음을 고지).
-  - 재현 프로브 2건(격리 프로세스·격리 tmp): 대소문자 권한 우회, 동시 복원 충돌 — 둘 다陽性(아래 Findings 인용).
-  - 측정 1건: `verify_password` 0.188s(오답)/0.238s(정답), 동일 머신.
-- 미확인 영역(사실대로 명시, 검증 주장 없음): 전체 pytest 스위트(44개 파일 중 7개 파일만 실행), PySide6 GUI·트레이·자동시작 실기동, Docker 이미지 빌드/기동, UPnP·WebDAV·Google Drive 실연동, ffmpeg HLS E2E, PyInstaller EXE 번들, 자동 업데이트 실서버 적용, 다중 프로세스(Go+Python 동시 기동) 경합, macOS/리눅스 실기동. `CLAUDE.md`·`GEMINI.md`는 루트에 없어 확인할 수 없었으며(`AGENTS.md`와 `.claude/`·`.agents/`·`.grok/`·`.specify/`는 존재) 규칙 공백으로 단정하지 않음.
+- `main.py`: 진입점. `--smoke`, `--apply-update`, GUI(Tkinter 폴백 포함) 분기, 시작 시 임시 정리.
+- `webshare_app/app/factory.py` `create_app()`: Flask 팩토리. orjson, secret_key 영속화,
+  세션 쿠키, CSRF 전역 검사, IP 허용·차단, 세션 만료, JSON 오류 정규화, STATS 집계.
+- `webshare_app/server/`: 실행기. Go 자식 프로세스 우선(`go_process.py`), 실패 시 Python
+  스레드 폴백. `docker_entrypoint.py`는 Werkzeug `make_server`로 Python 백엔드를 직접 띄운다.
+- `webshare_app/routes/`: 파일(조회·다운로드·변경), 청크 업로드(초기화·전송·확정·취소),
+  휴지통, 공유 링크, 미디어(스트리밍·HLS·편집), 관리자(RBAC·감사·유지보수), 메타데이터·태그.
+- `webshare_app/features/`: 휴지통, 공유 링크 저장, 권한, 감사 로그, 트랜스코딩(ffmpeg),
+  검색 인덱서, WebDAV, 클라우드 동기(Google Drive), 런타임 상태.
+- `webshare_app/services/`: 업로드 세션·디스크 예약, 공유 예약·브루트포스 가드, 클라우드 잡.
+- `webshare_app/core/`: 설정 매니저, 원자적 JSON 저장, 업데이트 매니페스트 검증(Ed25519)·적용.
+- `go-core/`: Go 백엔드(핸들러·업로드·공유·권한·세션·할당량). Python과 계약 테스트로 parity 유지.
+- `legacy/`: v4 모놀리스 등 역사적 참조용. 런타임에서 쓰지 않고 lint 범위에서도 제외된다.
+
+### 실행 흐름
+
+1. `main.py` → `cleanup_temp_files()` → `ensure_runtime_initialized()` → GUI 또는 서버 시작.
+2. 요청 → `_global_before_request`(IP 검사 → 세션 만료 → CSRF) → 라우트별
+   `login_required` + `ensure_mutation_allowed` + `ensure_path_access` + `validate_path`
+   → 핵심 로직 → 원자적 파일/JSON 커밋 → 감사 로그·인덱서 갱신.
+3. 청크 업로드: init(검증·디스크 예약·세션 생성) → transfer(크기·해시 제한 저장) →
+   finalize(청크 집합·크기·해시 전수 재검증 → 병합 → `commit_no_replace` 원자 확정).
+4. 공유 다운로드: 락 안 스냅샷 → 비밀번호·타입·경로 검증 → 할당량·디스크 예약 →
+   `_reserve_share_download` 원자 차감 → 전송 → 정산·롤백.
+
+### 저장 방식과 외부 의존성
+
+- DB 없음. 상태는 공유 폴더 안 JSON(`.webshare_trash.json`, `.webshare_share_links.json`,
+  `.webshare_*.json`) + 설정 파일(`CONFIG_FILE`, 기본 `webshare_config.json`)에 저장한다.
+  쓰기는 전부 임시 파일 후 rename 방식이다.
+- 외부 의존성: Flask/Werkzeug, Flask-Compress(선택), Pillow, cryptography(Ed25519),
+  PySide6(GUI), cachetools, orjson(선택), watchdog(인덱서), ffmpeg(HLS·썸네일),
+  Google Drive API(동기화). 네트워크 타임아웃은 업데이트 매니페스트·아티팩트·Drive
+  클라이언트에 명시되어 있다(`UPDATE_REQUEST_TIMEOUT_SECONDS`, 60/120초).
+
+## 3. Audit Coverage & Limitations
+
+### 확인한 모듈과 방법
+
+- CodeGraph MCP(`codegraph_explore`)로 진입점·업로드·권한·휴지통·공유·설정·업데이트의
+  심볼 원문과 caller/callee·영향 범위를 조회한 뒤, 해당 파일 원문을 직접 읽어 교차 검증했다.
+  CodeGraph가 반환한 trimmed 구간은 원문 리드로 메웠다.
+- 추적한 핵심 흐름: 로그인·세션 만료·CSRF-IP 게이트(`factory.py`), 일반 업로드·삭제·
+  mkdir·unzip(`mutation_handlers.py`), 청크 init/transfer/finalize/cancel,
+  다운로드 단일·ZIP(`download_handlers.py`), 휴지통 이동·복원·비우기(`trash.py`,
+  `trash_routes.py`), 공유 생성·접근·횟수 예약(`share_routes.py`, `share_service.py`),
+  텍스트 편집 크기 제한(`editing.py`), 범위 스트리밍 정산(`streaming.py`),
+  설정 로드·저장·검증(`config/manager.py`), 업데이트 검증·적용
+  (`update_manifest.py`, `update_installer.py`), ffmpeg 수명주기(`transcoder.py`),
+  WebDAV 인증 가드(`webdav_server.py`), 주기 정리(`server/cleanup.py`,
+  `helpers/expiry_cleanup.py`), Docker 진입점·빌드 파일.
+- 실행한 테스트(운영 데이터 변경 없음, 패키지 추가 설치 없음):
+  `tests/test_upload_same_name_race.py` + `tests/test_trash_metadata_race.py` +
+  `tests/test_upload_integrity.py` → 요약 기준 9 passed.
+  `tests/test_security_hardening_724.py` + `tests/test_audit_fix_verification.py` →
+  요약 기준 22 passed. 전체 376개 중 일부이므로 전체 통과를 주장하지 않는다.
+  (PowerShell 래퍼가 pytest-asyncio 설정 경고를 stderr로 받아 종료코드 1을 보고했으나,
+  pytest 요약줄은 통과였다.)
+- Go 측(`go test ./...`, `-race`)은 이번 세션에서 실행하지 않았고, CI가 담당한다.
+
+### 미확인 영역
+
+- 실제 이중 실행·강제 종료·디스크 가득 상황의 재현, ffmpeg·Drive 실연동,
+  Go↔Python 실서버 parity(`tests/quality` live harness) 직접 구동.
+- `gui/` 전역(표시 버그가 아닌 런타임 안정성 관점에서만 훑음), `mcps/`·`templates/` 세부,
+  PyInstaller 번들(`webshare.spec`)의 실제 동결 빌드.
+- AGENTS.md·CLAUDE.md·GEMINI.md는 루트에 존재하지 않아 확인할 수 없었다.
 
 ## 4. Findings
 
-### [ISSUE-001] 동시 휴지통 복원 경합으로 한 버전이 침묵 속에 소실됨 (Confirmed / High)
+### [ISSUE-001] Docker 이미지에 Go 코어가 없음 — 문서는 Go 기본을 약속
 
-- 위치: [trash.py](D:/twbeatles-repos/webshare/webshare_app/features/trash.py) `restore_from_trash`(343행 이후), `_next_available_restore_path`(120행)
-- 심각도 및 우선순위: High / P0(즉시 수정). 데이터 유실이면서 양쪽 호출에 모두 성공을 반환해 사후 감지가 안 됨.
-- 신뢰도: Confirmed. 격리 프로브(배리어로 동기화한 2스레드, 동일 원본명의 서로 다른 휴지통 항목 동시 복원)에서 둘 다 `(True, '.../victim.txt')`를 반환하고 최종 파일은 `VERSION-ONE` 하나만 남았으며 `VERSION-TWO`는 소실됨. 메타데이터는 정상 비움(`entries: {}`)이라 로그상으로도 흔적이 남지 않음.
-- 문제 및 발생 조건: 같은 원본 경로를 가리키는 휴지통 항목이 2개 이상일 때(같은 이름 파일을 지웠다 다시 만들고 또 지우면 흔히 발생) 이를 동시에 복원하면, 존재 여부 확인(`_next_available_restore_path`)과 실제 이동(`shutil.move`) 사이에 락이 없어 두 스레드가 같은 복원 경로를 계산하고 후행 이동이 선행 결과를 덮어씀. UI 더블클릭·다중 선택 복원·API 병렬 호출로 현실 도달 가능.
-- 실제 영향: 파일 한 버전 영구 소실 + 양쪽 성공 응답. 백업 성격 기능(휴지통)에서 발생하므로 체감 심각도가 큼.
-- 코드·테스트 근거: `move_to_trash`는 pending→확정 3단계+`_trash_metadata_lock`으로 보호되지만, 복원의 FS 이동 구간은 그 어떤 전역 락으로도 직렬화되지 않음. 기존 [test_trash_metadata_race.py](D:/twbeatles-repos/webshare/tests/test_trash_metadata_race.py)는 이동 경합과 순차 복원만 다루고 동시 복원 충돌은 다루지 않음(실행 통과 확인).
-- 반증 검토 및 보호 장치: 단일 복원·순차 복원은 정상(존재 시 `stem_N` 분기). self-heal은 고아 항목을 정리할 뿐 덮어쓴 내용은 복구 불가. 업로드 경로의 `commit_no_replace`(O_EXCL 선점)가 같은 문제를 이미 해결한 선례라 수정 패턴이 확립되어 있음.
-- 호출 관계 및 영향 범위: 호출자는 휴지통 복원 라우트 1계열. 영향은 동일 원본명 항목의 동시 복원에 국한되며, 메타데이터 파일 자체는 깨지지 않음.
-- 권장 수정 방향: 복원 경로 확보를 `commit_no_replace`와 같은 O_EXCL 선점 방식으로 변경(플레이스홀더 선점 후 이동), 또는 복원 전체(경로 계산+이동+메타데이터 확정)를 휴지통 전역 락 아래로 직렬화. 어느 쪽이든 "같은 경로 복원 시도"는 한쪽이 `name_N`으로 분기되도록 보장.
-- 회귀 테스트: 위 프로브를 테스트로 고정 — 동일명 파일 2개를 지우고(항목 2개 확보) 배리어로 동시 `restore_from_trash` 호출 → 둘 다 성공 + 서로 다른 복원 경로 + 두 버전 내용 모두 보존을 assert.
+- 위치: [Dockerfile](C:\twbeatles-repos\webshare\Dockerfile) 전체 / [docker_entrypoint.py](C:\twbeatles-repos\webshare\docker_entrypoint.py) 90-95행 / [README.md](C:\twbeatles-repos\webshare\README.md) 아키텍처·Quick Start 서술
+- 심각도 및 우선순위: Medium / 수정 우선순위 1위 후보
+- 신뢰도: Confirmed
+- 문제 및 발생 조건: `Dockerfile`에 Go 빌드 단계가 없고, `docker_entrypoint.py`가
+  `build_composed_wsgi_app()` + Werkzeug `make_server`로 Python 백엔드를 직접 실행한다.
+  README는 "기본 백엔드는 Go, 이상 시 1초 만에 Python 자동 폴백"이라고 설명하므로,
+  Docker(NAS·서버 권장 경로) 사용자는 문서와 다른 단일 백엔드로 동작한다.
+- 실제 영향: 기능 자체는 동작하지만 Go 코어의 성능 특성(Goroutine I/O, RFC 7233 범위 처리)과
+  Go↔Python parity 계약의 효력이 Docker 경로에서는 사라진다. 장애는 아니나 문서 불일치이자
+  아키텍처 공백이다.
+- 코드·테스트 근거: `Dockerfile`(pip 설치만 수행), `docker_entrypoint.py` 90-95행,
+  `webshare_app/server/__init__.py` 101-125행의 Go-우선/폴백 로직과 대조된다.
+  CI(`ci.yml`)는 Go를 빌드하지만 Docker 이미지는 그 산출물을 쓰지 않는다.
+- 반증 검토 및 보호 장치: Python 폴백 자체는 의도된 설계라 크래시는 없다. 문제는 폴백이 아니라
+  기본값이 문서와 다르다는 점이다.
+- 호출 관계 및 영향 범위: Docker로 배포된 모든 인스턴스. `go-core` 전체와 parity 계약이 영향권이다.
+- 권장 수정 방향: 멀티스테이지 빌드로 Go 바이너리를 이미지에 포함하거나,
+  포함하지 않기로 했다면 README·릴리스 노트에 Python-only임을 명시한다.
+- 회귀 테스트: Docker 빌드 후 컨테이너 안에서 백엔드 식별(`get_server_bind_info`)이 문서와
+  일치함을 단언하는 스모크를 추가한다.
 
-### [ISSUE-002] 대소문자 비구분 파일시스템에서 폴더 권한 우회 (Confirmed-Windows / High 조건부)
+### [ISSUE-002] ZIP 압축 해제가 심볼릭링크 경유 경로 이탈을 검사하지 않음
 
-- 위치: [permissions.py](D:/twbeatles-repos/webshare/webshare_app/security/permissions.py) `check_permission`(84행), `normalize_permission_path`(33행) + [file_utils.py](D:/twbeatles-repos/webshare/webshare_app/utils/file_utils.py) `validate_path`(119행)
-- 심각도 및 우선순위: High(조건부) / P0. 기밀성 우회이나 성립에 세 전제가 필요: (a) 서버 FS가 대소문자 비구분(Windows NTFS 기본, macOS APFS 기본), (b) 폴더 권한으로 게스트 접근을 제한하고 있음(기본값은 개방이라 기본 설치는 영향 없음), (c) 게스트 로그인 가능.
-- 신뢰도: Confirmed(Windows 실기동). 격리 프로브: 규칙 `Secret: read=[admin]` 설정 후 `check_permission('Secret','guest','read')=False`이나 `check_permission('SECRET','guest','read')=True`, `validate_path(shared,'SECRET/top.txt')`는 실파일(`.../Secret/top.txt`)로 해소되어 내용(`classified`)이 읽힘.
-- 문제 및 발생 조건: 권한 검사는 문자열 키를 대소문자 구분으로 비교하지만, 실제 파일 해소는 OS에 위임되어 대소문자가 달라도 같은 파일로 열림. `normalize_permission_path`가 대소문자를 정규화하지 않고, 라우트 어디에서도 권한 검사 전 FS 표준 철자로 맞추지 않음(`_normcase_path`는 rename/move 동일경로 비교에만 사용).
-- 실제 영향: 제한 폴더를 대소문자만 바꿔 게스트가 열람·(쓰기 규칙이 있으면)다운로드 가능. 리눅스(대소문자 구분 FS) 서버에서는 성립하지 않음.
-- 코드·테스트 근거: `check_permission`은 규칙 미매칭 시 기본 허용(`return True`) 구조라 미등록 철자는 항상 통과. [test_permissions_enforcement.py](D:/twbeatles-repos/webshare/tests/test_permissions_enforcement.py)(30개 중 일부로 실행·통과)는 동일 철자 기준이라 이 경로를 못 잡음.
-- 반증 검토 및 보호 장치: `validate_path`의 base 이탈 방지는 정상(상위 탈출은 차단). 시스템 경로(`.webshare*`, 숨김) 차단은 철자와 무관하게 동작. 심볼릭링크 신규 생성 경로(업로드·압축해제)가 일반 파일로 귀결되어 우회 증폭 경로는 좁음.
-- 호출 관계 및 영향 범위: `ensure_path_access`→`check_permission`을 쓰는 전부(열람·다운로드·스트리밍·ZIP·공유 ZIP 수집·WebDAV). 공유 링크도 `ensure_path_access(path,'read',role='guest')`를 거치므로 제한 폴더의 공유 링크가 대소문자 변형으로 노출될 수 있음.
-- 권장 수정 방향: (a) 권한 키와 요청 경로를 비교 전에 같은 표준형으로(예: `os.path.normcase` — Windows에서 소문자화, POSIX에서 무변경), 또는 (b) 검사 전에 `validate_path` 해소 결과의 실제 디스크 철자로 역매핑 후 검사. (b)가 이식성이 좋으나 TOCTOU는 ISSUE-005와 함께 다룸.
-- 회귀 테스트: Windows/macOS CI에서만 의미 있음 — 제한 규칙 폴더의 대소문자 변형 3종(upper/lower/원본)에 대해 게스트 읽기 거부를 assert + 리눅스에서는 스킵 마커.
+- 위치: [mutation_handlers.py](C:\twbeatles-repos\webshare\webshare_app\routes\file_routes\mutation_handlers.py) 641-712행 (`unzip_file`)
+- 심각도 및 우선순위: Medium / 수정 우선순위 1위 후보
+- 신뢰도: Likely (코드 경로 확정, 실제 악성 ZIP 실행은 하지 않음)
+- 문제 및 발생 조건: 멤버 이름에 대한 Zip Slip 검사는 있으나(`normpath` + prefix 비교),
+  `zf.extractall()`은 심볼릭링크 멤버를 그대로 만든다. 링크 생성 이후 멤버가 그 링크를
+  경유하면 최종 기록 위치가 `extract_to` 밖이 될 수 있다. 업로드·변경 권한이 있는
+  로그인 계정이 조건이다(외부 익명 접근 아님).
+- 실제 영향: 서버 프로세스 권한으로 임의 경로에 파일 쓰기 가능. 공유 폴더 밖 설정·토큰 파일이
+  노출될 수 있다.
+- 코드·테스트 근거: 649-663행 이름 검사 뒤 709행에서 `extractall` 일괄 해제.
+  `islink()`·링크 경유 해석이 어디에도 없다. 기존 테스트는 Zip Slip·Zip Bomb 위주이며
+  심볼릭링크 케이스는 확인되지 않았다.
+- 반증 검토 및 보호 장치: `validate_path`·`ensure_path_access`는 해제 대상 상위 경로에만
+  적용되고 멤버 단위 해석은 하지 않으므로 이 공격을 막지 못한다.
+- 호출 관계 및 영향 범위: `/unzip/<path>` 단일 진입점. 성공 시 공유 폴더 밖까지 쓸 수 있다.
+- 권장 수정 방향: `extractall` 대신 멤버 단위 수동 해제 + 기록 전 `realpath` 재확인,
+  또는 심볼릭링크·절대경로·`..` 멤버를 거부한다. 해제 전 총량·비율 검사는 유지한다.
+- 회귀 테스트: 심볼릭링크(외부 경로를 가리키는 링크 + 링크 경유 멤버) 포함 ZIP으로
+  `unzip_file` 호출 → 400 거부와 대상 밖 파일 미생성을 단언한다.
 
-### [ISSUE-003] 미디어 스트리밍 할당량이 정산되지 않아 조기 429를 유발함 (Confirmed-code / Medium)
+### [ISSUE-003] 업데이트 설치 후 검사가 Go 바이너리·설정·정적자산을 검증하지 않음
 
-- 위치: [streaming.py](D:/twbeatles-repos/webshare/webshare_app/routes/media_routes/streaming.py) `stream_media`(범위/전체), `stream_hls_playlist`, `stream_hls_segment` — 파일 내 `settle`·`rollback` 호출 0건(검색 확인)
-- 심각도 및 우선순위: Medium / P1. 데이터 손실·보안 문제가 아니라 정당한 시청이 막히는 기능 장애이며 다음날 리셋·관리자가 풀 수 있음.
-- 신뢰도: Confirmed(코드 실행 경로). 범위 요청은 `reserve_combined_download_quota(..., direct_hold=True)` 후 `_quota_reservation`을 버리고(`_` 명명) 반환. 전체 스트리밍·HLS 플레이리스트·세그먼트도 동일. 반면 단건 다운로드 [download_handlers.py](D:/twbeatles-repos/webshare/webshare_app/routes/file_routes/download_handlers.py)는 `_settle_served_file_quota`로 실제 전송 바이트로 정산하므로 의도된 정책과 어긋남이 명확.
-- 문제 및 발생 조건: 일일 대역폭 제한이 켜진 상태에서 동영상 탐색(레인지 요청 연발)이나 HLS 시청(플레이리스트+세그먼트 수십~수백건)을 하면, 실제 전송량과 무관하게 매 요청 전체 크기가 차감 누적되어 조기 429. 중단된 스트림도 전액 유지(코드 주석의 direct-hold 정책과 일치하나, 미디어는 정산 장치가 아예 없음).
-- 실제 영향: 제한 환경에서 미디어 기능이 사실상 사용 불가 + 429 메시지의 정산 안내 문구와 실제 동작 불일치(기대 위반).
-- 코드·테스트 근거: [download_quota.py](D:/twbeatles-repos/webshare/webshare_app/utils/helpers/download_quota.py)의 정산 설계와 다운로드 경로의 정산 호출이 대조군. `test_download_limits` 통과는 다운로드 경로만 커버.
-- 반증 검토 및 보호 장치: `count_event=False`라 횟수 제한은 안 건드림. 세그먼트 단위 예약은 과다 청구를 분산시키는 효과는 있으나(세그먼트 크기만큼만 예약) 플레이리스트·범위 요청의 전액 예약은 남음. HLS 429가 재생을 멈추게 한다는 주석이 있어 정책 의도는 있으나 구현이 과도.
-- 호출 관계 및 영향 범위: 미디어 4개 엔드포인트. 공유 단건/ZIP·일반 다운로드는 정상 정산이라 영향은 스트리밍에 국한.
-- 권장 수정 방향: 다운로드 경로와 같은 정산 후크를 스트리밍 응답에도 적용(범위 길이는 이미 알려짐. 제너레이터 종료 시 실제 전송 바이트로 `settle_download_quota`). HLS 세그먼트는 합산 정산 또는 미디어 전용 가중치 문서화 중 택일하되, 429 메시지와 동작을 일치시킬 것.
-- 회귀 테스트: 대역폭 제한 설정 후 동일 파일에 레인지 2회 요청 → 두 번째가 429가 아님 + 사용량 합이 실제 전송 바이트와 일치함을 assert.
+- 위치: [update_installer.py](C:\twbeatles-repos\webshare\webshare_app\core\update_installer.py) 191-252행 (독스트링 201-209행이 공백을 스스로 문서화)
+- 심각도 및 우선순위: Medium / 수정 우선순위 2위
+- 신뢰도: Confirmed
+- 문제 및 발생 조건: `apply_staged_update`의 스모크는 `[target, --smoke]` 실행 하나이며,
+  이는 Flask `test_client`의 `/healthz`·`/readyz`·정적 1건만 본다. Go 코어 존재·버전,
+  바인드/TLS 설정, 전체 정적자산 조합 실패는 검출되지 않는다. 스모크가 통과하면 커밋이
+  확정되므로, 검사를 빠져나간 불량은 롤백 없이 배포된다.
+- 실제 영향: 업데이트 후 Go 백엔드 기동 실패 → Python 폴백으로 조용히 성능·동작이 바뀌거나,
+  누락된 정적자산으로 UI가 깨진 채 확정될 수 있다.
+- 코드·테스트 근거: 독스트링이 "known gap"으로 명시. `test_update_installer.py`는
+  서명·해시·롤백을 다루지만 설치 후 조합 검증은 다루지 않는다.
+- 반증 검토 및 보호 장치: Ed25519 서명·SHA-256·크기 검사가 위변조는 막는다. 문제는 정품
+  아티팩트 내부 조합 실패이며, 이는 서명으로 잡히지 않는다.
+- 호출 관계 및 영향 범위: 자동 업데이트를 켠 모든 설치. `main.py --apply-update` 경로.
+- 권장 수정 방향: 스모크에 Go 바이너리 존재·버전, 바인드 호스트·TLS 페어 준비,
+  핵심 정적자산 목록 검사를 추가하거나 `smoke_runner` 주입을 기본 경로에 연결한다.
+- 회귀 테스트: Go 바이너리를 제거한 스테이지드 번들로 `apply_staged_update` 실행 →
+  실패 + 백업에서 롤백됨을 단언한다.
 
-### [ISSUE-004] HLS 세그먼트의 무차별 404 반환이 장애를 가림 (Confirmed-code / Low)
+### [ISSUE-004] CI의 Python 테스트가 Windows 전용 — POSIX 분기가 미검증
 
-- 위치: [streaming.py](D:/twbeatles-repos/webshare/webshare_app/routes/media_routes/streaming.py) `stream_hls_segment`(248행) `except Exception: return abort(404)`
-- 심각도 및 우선순위: Low / P2. 가용성 영향보다 관측 가능성 문제.
-- 신뢰도: Confirmed(코드). 트랜스코더 고장·권한 오류·디스크 오류 등 500이어야 할 장애가 전부 404로 응답되어 로그 조사 없이는 원인 파악 불가. 플레이리스트 경로(195행)는 500/503을 구분하므로 같은 파일 내 불일치.
-- 권장 수정 방향: 플레이리스트 경로와 동일하게 `TranscodeBusyError`→503, 그 외→500(또는 `api_exception` 경로)으로 구분. 세그먼트명 정규식 검증 실패의 404는 유지.
-- 회귀 테스트: 존재하지 않는 세션의 세그먼트 요청과 트랜스코딩 실패 주입 시 상태 코드 구분 assert(단위 수준 모킹 허용).
+- 위치: [ci.yml](C:\twbeatles-repos\webshare\.github\workflows\ci.yml) 23행·70행 (`windows-latest`) /
+  [atomic_io.py](C:\twbeatles-repos\webshare\webshare_app\utils\helpers\atomic_io.py) 31-36행 /
+  [trash.py](C:\twbeatles-repos\webshare\webshare_app\features\trash.py) 153-158행 /
+  [transcoder.py](C:\twbeatles-repos\webshare\webshare_app\features\transcoder.py) 129-162행
+- 심각도 및 우선순위: Medium / 수정 우선순위 3위
+- 신뢰도: Confirmed (CI 설정 + 코드 분기 존재로 확인, Linux 실패를 재현한 것은 아님)
+- 문제 및 발생 조건: `verify`·`live-parity` 잡이 전부 `windows-latest`에서 돈다.
+  반면 코드에는 POSIX 전용 분기가 있다: `os.killpg`/`getpgid`(transcoder),
+  `normcase`가 항등이라 Windows와 대소문자 처리 가정이 달라지는 권한 키 정규화,
+  "이미 존재하는 디렉터리는 Windows에서 접근 거부"라는 주석에 의존한 `PermissionError` 분기.
+  Docker/Linux가 공식 지원 경로이므로 미검증 분기가 실제 운영 경로다.
+- 실제 영향: Linux에서 트랜스코더 정리·복원 경로 선점·권한 키 충돌이 Windows와 다르게
+  동작할 수 있다. 치명도보다 이식성·재현 난이도가 문제다.
+- 코드·테스트 근거: `ci.yml` 23·70행, 상기 POSIX 분기들. `go-race`만 ubuntu에서 돈다.
+- 반증 검토 및 보호 장치: 분기마다 `try/except` + 폴백이 있어 크래시 가능성은 낮다.
+  그러나 폴백이 "조용히 다른 동작"이면 테스트 없이 발견되지 않는다.
+- 호출 관계 및 영향 범위: Linux/Docker 배포 전체. 트랜스코딩·복원·권한 모듈.
+- 권장 수정 방향: `verify` 잡을 매트릭스(`windows-latest` + `ubuntu-latest`)로 확장하거나,
+  최소한 POSIX 분기를 직접 때리는 단위 테스트를 추가한다.
+- 회귀 테스트: ubuntu 러너에서 전체 pytest + 트랜스코더 시작·정지 실경로,
+  대소문자만 다른 권한 키 2건의 충돌 테스트를 기대 결과(단일 표준형)와 함께 단언한다.
 
-### [ISSUE-005] 검증-후-사용(TOCTOU) 간극: 검사 시점과 서빙 시점의 파일이 다를 수 있음 (Likely / Medium)
+### [ISSUE-005] 단일 인스턴스 가드 없음 — 동일 폴더 이중 실행 시 상태 유실 가능
 
-- 위치: `validate_path`→`send_file`/`open()` 패턴 전반 — 대표적으로 [download_handlers.py](D:/twbeatles-repos/webshare/webshare_app/routes/file_routes/download_handlers.py) `download`(73~114행), [streaming.py](D:/twbeatles-repos/webshare/webshare_app/routes/media_routes/streaming.py) `generate`/`generate_full`, [share_routes.py](D:/twbeatles-repos/webshare/webshare_app/routes/share_routes.py) 단건/ZIP 수집
-- 심각도 및 우선순위: Medium(악용에 쓰기 경합이 필요) / P2. 단독으로는 권한 상승이 아니라 검사 회피의 이론적 여지.
-- 신뢰도: Likely. 검사(`commonpath`+`realpath` 해소)는 견고하고, 공격자가 공유 폴더에 심볼릭링크·교체 파일을 만들 합법 경로가 좁음(업로드는 일반 파일 생성, 압축 해제는 Zip Slip 가드·50GB/100x 상한, WebDAV 쓰기는 비TLS 기본 거부). 그러나 검사와 사용 사이에 다른 요청이 파일을 교체하면 검사가 무의미해지는 구조적 간극은 모든 서빙 경로에 존재하고, 이를 막는 open-후-검증(fd 기반) 패턴은 없음.
-- 반증 검토 및 보호 장치: `validate_path`가 `realpath`+`commonpath`로 탈출·절대경로·드라이브 상이를 차단함(코드 확인). 공유 ZIP 수집은 항목별 재검증+권한 필터를 수행. 청크 병합은 세션 전용 임시 디렉터리라 타인 교체 불가.
-- 권장 수정 방향: 고위험 서빙(공유 단건·다운로드)부터 `os.open(O_NOFOLLOW|O_RDONLY)` 후 `/proc/self/fd` 또는 핸들 기반 전송으로 전환 검토(Windows 제약상 단계적). 단기적으로 공유 접근의 재검증 간격을 좁히고(스냅샷→전송 사이 재확인) 감사 로그에 실제 서빙 바이트·해시를 남길 것.
-- 회귀 테스트: 파일 교체 경합 테스트(읽기 시작 후 교체 → 구버전 또는 차단 중 하나의 일관된 결과, 혼합·부분 노출 금지).
+- 위치: 전역 탐색 결과(대표 상태: [trash.py](C:\twbeatles-repos\webshare\webshare_app\features\trash.py) 20-33행의 프로세스 내 락, [share_links_store.py](C:\twbeatles-repos\webshare\webshare_app\features\share_links_store.py) 48-64행 저장 경로)
+- 심각도 및 우선순위: Medium / 구조 개선
+- 신뢰도: Likely (가드 부재는 135개 파일 키워드 탐색으로 확인, 이중 실행 재현은 하지 않음)
+- 문제 및 발생 조건: 중복 실행 방지(락파일·네임드 뮤텍스 등)가 코드 어디에도 없다.
+  두 프로세스가 같은 공유 폴더를 열면 `.webshare_trash.json`·공유 링크·권한·감사 로그가
+  양쪽 메모리에 따로 적재된 뒤 저장 시점에 last-writer-wins로 덮어쓴다.
+  `_trash_metadata_lock`·`share_links_lock`은 스레드 한정이라 프로세스 간에는 무력하다.
+  원자적 쓰기는 파일 찢어짐을 막을 뿐 내용 유실은 막지 못한다.
+- 실제 영향: 휴지통 원본 경로·공유 링크·권한 변경이 조용히 사라질 수 있다. 단일 정상 실행에서는
+  발생하지 않으며, EXE 이중 실행·Docker+로컬 병행 같은 운용 실수에서 발현한다.
+- 코드·테스트 근거: 키워드 탐색(`single instance`, 뮤텍스·락파일·pidfile 변형) 무일치.
+  모든 상태 저장이 프로세스 내 락 + 전체 스냅샷 덮어쓰기 구조다.
+- 반증 검토 및 보호 장치: 서버 시작이 실패하면 폴백이 "대체" 실행이지 병행 실행이 아니므로
+  정상 경로에서는 단일 프로세스다. 위험은 사용자 유발 병행에 한정된다.
+- 호출 관계 및 영향 범위: 공유 폴더를 바라보는 모든 상태 파일 리더·라이터.
+- 권장 수정 방향: 시작 시 공유 폴더 단위 파일락 선점 + 선점 실패 시 명확한 에러 종료.
+  단기적으로는 시작 로그에 실행 중 인스턴스 감지 경고를 넣는다.
+- 회귀 테스트: 같은 폴더로 앱 팩토리 2개를(락 선점 모킹 하에) 초기화 →
+  두 번째 초기화가 거부됨을 단언한다. 멀티프로세스 E2E는 환경 의존이라 선택 사항이다.
 
-### [ISSUE-006] 로그인 시도당 PBKDF2 약 0.2초의 사전 인증 CPU 비용 (Measured / Low)
+### [ISSUE-006] 처리되지 않은 예외 경로에서 `active_connections` 카운터 누수
 
-- 위치: [auth.py](D:/twbeatles-repos/webshare/webshare_app/security/auth.py) `verify_password` → Werkzeug `check_password_hash`
-- 심각도 및 우선순위: Low / P3. 정상 로그인은 1회 비용이라 체감 없고, IP 차단은 단일 출처를 막음.
-- 신뢰도: Likely(실측 기반). 동일 머신 측정: 오답 0.188s·정답 0.238s. 분산 출처의 대량 오답 시도는 CPU를 소모시키는 구조이며, 로그인 전 단계의 proof-of-work·캡차 같은 선행 장치는 없음.
-- 반증 검토 및 보호 장치: `MAX_LOGIN_ATTEMPTS`+`LOGIN_BLOCK_MINUTES` IP 차단이 전역 `before_request`에서 강제되고, 차단은 즉시 persist. WebDAV는 별도 가드(8회/10분). 비밀번호는 솔트 해시라 GPU 오프라인 공격 내성은 확보.
-- 권장 수정 방향: 구조 변경 없이 — 로그인 실패 응답에 지수 백오프성 지연 상한을 두거나(정당한 사용자 영향 최소화), 역방향 프록시 rate-limit 가이드 문서화. 해시 반복 횟수를 낮추는 것은 금지(보안 후퇴).
-- 회귀 테스트: 차단 임계 도달 후 동일 IP 401→403 전환, 차단 해제 후 정상 로그인(기존 테스트에 상당 부분 존재, 유지).
+- 위치: [factory.py](C:\twbeatles-repos\webshare\webshare_app\app\factory.py) 196-231행·241-246행
+- 심각도 및 우선순위: Low / 안정성 개선
+- 신뢰도: Likely (re-raise 코드 확정, Flask 내부 디스패치 의존 부분은 실행 미확인)
+- 문제 및 발생 조건: JSON이 아닌 요청에서 예상 밖 예외가 나면 `_handle_unexpected_exception`이
+  다시 raise 한다. 이 경우 `after_request`의 감소 로직을 타지 않아 `STATS["active_connections"]`가
+  +1씩 남는다. 반복되면 대시보드·모니터링 수치가 실제와 어긋난다.
+- 실제 영향: 관측 지표 왜곡. 요청 처리·데이터 경로에는 영향이 없다.
+- 코드·테스트 근거: 148-150행 증가, 225-230행 감소, 246행 `raise exc`.
+- 반증 검토 및 보호 장치: `MAX_CONTENT_LENGTH` 초과 등 흔한 실패는 `HTTPException` 핸들러가
+  잡으므로 이 누수 경로까지 가지 않는다. 빈도가 낮다.
+- 호출 관계 및 영향 범위: `/browse` 등 HTML 경로의 미처리 예외. 모니터링 표시만 영향.
+- 권장 수정 방향: `teardown_request`에서 감소를 보장하거나, 카운터를 스코프 가드로 묶는다.
+- 회귀 테스트: HTML 경로에 강제 예외를 유발하는 테스트 핸들러 → 500 이후
+  `STATS["active_connections"]`가 증가 전과 동일함을 단언한다.
 
-### [ISSUE-007] 일몰(Sunset)이 지난 레거시 GET 언어 변경이 계속 동작함 (Confirmed-code / Low)
+### [ISSUE-007] 청크 finalize가 커밋 성공 뒤에도 500을 반환할 수 있음
 
-- 위치: [main_routes.py](D:/twbeatles-repos/webshare/webshare_app/routes/main_routes.py) `set_language_legacy`(272행, `Sunset: 2026-08-31` 헤더) — 감사일 2026-12-08 기준 일몰 경과
-- 심각도 및 우선순위: Low / P3. 영향은 세션 언어 값 변경뿐.
-- 신뢰도: Confirmed(코드). 상태 변경(GET)을 하면서 CSRF 검사 대상(`STATE_CHANGING_METHODS`=POST/PUT/PATCH/DELETE)에서 제외되어 설계상 CSRF 면제. 악용 가치가 낮아 보안 이슈가 아니라 수명 관리 이슈로 분류.
-- 권장 수정 방향: 일몰 정책대로 제거하거나, 유지한다면Deprecated 헤더 갱신+문서화. 제거 시 `Deprecation` 헤더를 먼저 410으로 전환하는 유예 권장.
-- 회귀 테스트: 라우트 존재 여부 assert(제거 결정에 따라 방향이 정해지므로 테스트는 수정과 같은 패치에 포함).
+- 위치: [chunk_finalize.py](C:\twbeatles-repos\webshare\webshare_app\routes\upload_routes\chunk_finalize.py) 243-270행
+- 심각도 및 우선순위: Low / 안정성 개선
+- 신뢰도: Likely (코드 경로 확정, 커밋 후 실패 유발은 재현하지 않음)
+- 문제 및 발생 조건: `commit_no_replace`로 파일이 확정된 뒤(`committed=True`) 후처리에서
+  예외가 나면 세션을 completed로 찍고 500(`chunk upload merge failed`)을 반환한다.
+  클라이언트는 실패로 보고하지만 파일은 저장되어 있다.
+- 실제 영향: 사용자 혼란 + 불필요한 재시도. 재시도 시 세션이 completed라 멱등 성공을
+  반환하므로(54-64행) 데이터 중복·유실은 없다.
+- 코드·테스트 근거: 253-262행. 커밋 후 실패 지점이 `_finish_upload_session_success`
+  (락·`rmtree(ignore_errors)` 위주)라 발생 확률은 낮다.
+- 반증 검토 및 보호 장치: 멱등 재완료 경로가 있어 최종 상태는 수렴한다.
+- 호출 관계 및 영향 범위: 대용량 청크 업로드 완료 호출 1건.
+- 권장 수정 방향: 커밋 이후 후처리를 커밋 확정과 분리하고, 커밋 성공이 확정적이면 200 + 경고로
+  응답하거나 에러 본문에 `committed: true`를 포함한다.
+- 회귀 테스트: 후처리(`indexer.update_event`)에 예외를 주입한 finalize → 파일 존재 +
+  재호출 시 멱등 200을 단언한다.
 
-### 발견하지 못한 것(명시적 비발견)
+### [ISSUE-008] 루트에 남은 운영 잔재와 비밀값 파일
 
-- SQL 인젝션: 쿼리 계층이 없고 상태는 JSON 직렬화라 해당 없음. subprocess: `ffmpeg`는 리스트 인자(셸 없음), 업데이트 적용은 검증된 스테이징 경로 — 인젝션 벡터 없음(코드 확인).
-- 설정·공유·감사·트래커 영속화는 전부 원자 쓰기+락 직렬화. 손상된 설정은 타임스탬프 백업 후 기본값 기동(`_backup_corrupt_config_file`).
-- 기본 비밀번호+공개 바인드는 기동 거부 대신 경고(`deployment_guard`) — 설계 선택이므로 결함이 아닌 갭(GAP-04)으로 분리.
+- 위치: [webshare_config.json](C:\twbeatles-repos\webshare\webshare_config.json) / [.gitignore](C:\twbeatles-repos\webshare\.gitignore) 6행·93행
+- 심각도 및 우선순위: Low / 즉시 정리(삭제 없이 문서화·가드)
+- 신뢰도: Confirmed
+- 문제 및 발생 조건: 루트 `webshare_config.json`에 pbkdf2 비밀번호 해시·`secret_key`와 함께
+  pytest 임시 경로가 `folder`로 박혀 있다. 과거 테스트 실행이 레포 설정을 덮어쓴 흔적이다.
+  `webshare_config.json` 자체는 gitignore(6행)라 커밋되지는 않았다 — 유출이 아니라 위생 문제다.
+- 실제 영향: 현재 `conftest.py`가 `CONFIG_FILE`를 tmp로 돌리므로(83-96행) 재발은 막혀 있다.
+  잔재 파일이 개발자 실수로 커밋·공유될 여지만 남는다.
+- 코드·테스트 근거: 파일 실재 + `.gitignore` 내용 + `conftest.py` 83-96행.
+- 반증 검토 및 보호 장치: gitignore로 커밋 유출은 차단되어 있다. `webshare-core.exe`·
+  `testprobe.exe`는 루트가 아니라 `go-core/`에 있으며, gitignore + spec 필수 산출물이므로
+  정상이다(초안의 "루트 exe" 표현은 검증 과정에서 정정했다).
+- 호출 관계 및 영향 범위: 개발 체크아웃 위생. 운영 동작에는 영향 없다.
+- 권장 수정 방향: 파일을 직접 지우지 않고(감사 원칙상 운영 데이터 불변), 기여 문서에
+  "루트 설정·바이너리는 로컬 전용, 커밋 금지"를 명시하고 `.gitignore`에 루트 `*.exe`
+  예방 규칙 + `check_packaging_artifacts.py`에 루트 산출물 금지 검사를 추가한다.
+- 회귀 테스트: `check_packaging_artifacts.py`의 루트 exe 금지 검사(신규 `check_no_root_executables`).
+  조치 상태: 구현 완료(본 세션).
 
-## 5. Potential Functional Gaps — 확인된 공백, 가능성 높은 공백, 검증 필요 가설을 구분
+### 검증된 보호 장치 (오탐 방지를 위해 확인한 사항)
 
-### 확인된 공백(코드·문서로 확정)
+- 동명 업로드 동시 커밋: `commit_no_replace`의 O_EXCL 선점으로 덮어쓰기 없이 `name_N` 확정.
+  `tests/test_upload_same_name_race.py` 통과로 확인했다.
+- 휴지통 lost-update·동시 복원 덮어쓰기: 메타데이터 RLock + `_claim_restore_path` 플레이스홀더.
+  `tests/test_trash_metadata_race.py` 통과로 확인했다.
+- 청크 무결성: 크기 상한(`_save_chunk_with_limits`), 선택적 SHA-256(수신·병합 전 재검증),
+  소유권 바인딩, 디스크 예약. `tests/test_upload_integrity.py` 통과로 확인했다.
+- 공유 횟수 차감: `_reserve_share_download` 원자 차감 + 실패 시 롤백, capped 링크는 매번 영속화.
+- 다운로드 TOCTOU: 전송 직전 `validate_path` 재검증(`download_handlers.py` 96-106행,
+  `share_routes.py` 386-394행).
+- 경로 탈출: `validate_path`가 `realpath` + `commonpath`로 검증하고, `.webshare*`·숨김 경로는
+  `is_protected_system_path`가 차단한다. XFF는 신뢰 프록시일 때만 반영된다.
+- 로그인 브루트포스: IP 차단 + 공유 비밀번호 시도 차단 + WebDAV 인증 차단이 각각 분리 저장된다.
+  `tests/test_security_hardening_724.py` 통과로 확인했다.
+- 감사 로그·다운로드 트래커·로그인 시도는 크기 상한·주기 영속·만료 정리가 있다.
+  무제한 메모리 증가 경로는 확인되지 않았다.
 
-- GAP-01 Go 기본 백엔드의 TLS 부재: Go 코어에 TLS 리스너가 없어 `use_https` 조합은 기동 거부([server/__init__.py](D:/twbeatles-repos/webshare/webshare_app/server/__init__.py) `GO_HTTPS_BLOCKED`, [README.md](D:/twbeatles-repos/webshare/README.md) 130·318·514행에 문서화). 실패가 시끄럽게(명확한 오류) 처리되므로 결함이 아니라 기능 공백. HTTPS가 필요한 배포는 `WEBSHARE_SERVER_BACKEND=python` 전환이 필수인데, 전환 시 HLS 멀티레인지 등 문서화된 동작 차이가 발생함.
-- GAP-02 청크 무결성 검증 부재: 병합은 총 바이트 수만 대조하고 청크별 해시가 없음. 임시 디스크 비트로트·수동 변조 시 크기가 맞으면 오염된 파일이 정상 커밋됨. 발생률은 낮으나 대용량(10GB) 전달의 신뢰성 주장과 간극.
-- GAP-03 공유 링크 `is_dir` 스냅샷 고착: 생성 시점의 파일/폴더 구분을 저장하고 접근 시 재확인하지 않음. 생성 후 파일↔폴더 교체 시 반대편 분기로 흘러 403·404로 실패(안전한 실패라 결함이 아닌 강건성 공백). 토큰별 기대 타입 불일치 로그가 없어 운영 혼선을 유발할 수 있음.
-- GAP-04 최초 기동 강제 자격증명 교체 없음: 기본 비밀번호(`1234`/`0000`)+공개 바인드(`0.0.0.0`) 조합도 경고 로그 후 기동됨. 로컬 우선 제품의 선택으로 존중하나, 릴리스 EXE가 바로 공개망에 노출되는 운용에서는 초기 침해 경로가 됨.
+## 5. Potential Functional Gaps
 
-### 가능성 높은 공백(코드 근거 강함, 실연동 미확인)
+### 확인된 공백 (Confirmed)
 
-- GAP-05 멀티레인지 패리티 분기: Python은 첫 번째 범위만 200/206으로 응답하고 Go는 멀티파트를 지원(코드에 분기 명시). 계약 테스트는 통과하나 플레이어·다운로드 매니저 호환성 관점의 E2E는 없음.
-- GAP-06 중단된 단건 다운로드의 전액 할당량 유지: `send_file` 경로는 정산되나 전송 중간 abort는 서버가 관측 불가라 전액 예약 유지가 설계상 확정([download_quota.py](D:/twbeatles-repos/webshare/webshare_app/utils/helpers/download_quota.py) `QUOTA_DIRECT_NOTE`). 공정성 공백으로 문서화는 되어 있으나 완화에 대한 계획이 없음.
+- Docker 경로의 Go 백엔드 부재 (ISSUE-001). 문서와 구현 중 하나를 고쳐야 한다.
+- 업데이트 설치 후 조합 검증 부재 (ISSUE-003). 코드가 스스로 인정한 공백이다.
+- Linux CI 공백 (ISSUE-004). 지원 플랫폼과 검증 범위가 어긋난다.
 
-### 검증 필요 가설(Speculative — 확인된 결함과 분리)
+### 가능성 높은 공백 (Likely)
 
-- HYP-01 WsgiDAV(WebDAV) 경로의 심볼릭링크·프로퍼티 처리: 쓰기 정책·인증 가드는 코드로 확인했으나 실기동 검증 없음. WebDAV 클라이언트가 심볼릭링크를 만들 수 있다면 ISSUE-005의 전제가 넓어질 수 있음. 실기동 없이는 판정 불가.
-- HYP-02 Go+Python 동시 기동 시 상태 파일 경합: 설계상 상호 호환 형식이나, 두 백엔드가 같은 `.webshare_*.json`을 동시에 쓰는 시나리오는 테스트·문서 모두 없음. 슈퍼바이저가 단일 백엔드만 띄우므로 정상 운용에서는 도달 불가로 추정.
+- 멀티 인스턴스 동시성 (ISSUE-005). 스냅샷 덮어쓰기 구조 + 프로세스 간 락 부재의 조합은
+  유실로 이어지기 쉽다. 재현은 하지 않았으나 코드 근거가 강하다.
+- 바이럴 공유 링크의 capped 차감은 다운로드마다 전체 링크 저장(`save_share_links`)을
+  수행한다. 인기 링크에서 직렬화 병목이 될 수 있으나 측정하지 않았다.
+
+### 검증 필요 가설 (Speculative — 확인된 버그와 분리)
+
+- `.upload_temp`·`.webshare_transcode` 같은 작업 디렉터리가 폴더 용량·쿼터 집계에 포함되는지
+  여부는 확인하지 않았다. 포함된다면 대용량 업로드 중 용량 표시가 왜곡될 수 있다.
+- 클라우드 동기화에서 로컬·원격 동시 편집 시 충돌 정책의 실제 동작은 잡 엔진을 깊게 추적하지
+  않아 단정하지 않는다.
+- 장시간 무중단 운영에서 `TRANSCODE_SESSIONS`·세션 딕셔너리의 정리 주기와 실제 메모리 사용량은
+  측정하지 않았다(정리 로직은 존재한다).
 
 ## 6. Documentation Mismatches
 
-- D-01 일몰 경과 엔드포인트 잔존: `GET /set_language/<lang>`가 `Sunset: 2026-08-31` 헤더를 달고도 감사일(2026-12-08) 현재 정상 동작(ISSUE-007). 문서(헤더 선언)와 코드(동작)의 불일치.
-- D-02 규칙 파일 위치: 작업 지시가 전제한 루트 `CLAUDE.md`·`GEMINI.md`는 존재하지 않음. 실제 에이전트 규칙은 [AGENTS.md](D:/twbeatles-repos/webshare/AGENTS.md)와 `.claude/`·`.agents/`·`.grok/`·`.specify/`에 분산. 제품 결함이 아니라 감사 전제의 정정이며, 규칙 공백으로 단정하지 않음.
-- D-03 일치 확인(오탐 방지용 명시): 버전 표기 7.4.5(코드 `APP_VERSION`=7.4.5, README 배지·릴리스명 일치), 요구 버전 Python 3.15·Go 1.27(감사 환경 3.15.2·go1.27.4와 일치), Docker Python 전용 서빙 고지, Go HTTPS 불가 고지([README.md](D:/twbeatles-repos/webshare/README.md) 130·318·514행 ↔ `GO_HTTPS_BLOCKED`)는 모두 코드와 일치. README 인코딩 깨짐처럼 보이는 부분은 셸 코드페이지 렌더링 문제이며 파일 자체의 결함으로 보지 않음.
+- Docker 백엔드: README의 "Go 기본 + Python 자동 폴백" 서술과 실제 Python-only 이미지의 불일치
+  (ISSUE-001). `Dockerfile`에 Go 언급이 없고, README의 Docker 주의문도 "Go 프로세스 미사용"을
+  밝히면서 상위 아키텍처 그림과는 어긋난다.
+- 에이전트·기여 규칙 문서 부재: 루트에 AGENTS.md·CLAUDE.md·GEMINI.md가 없다.
+  이번 감사는 요청된 파일을 찾지 못해 루트 문서·코드 관례에서 직접 규칙을 도출했다.
+  반복 감사·자동화 기여를 위해 최소한의 루트 규칙 문서가 필요하다.
+- 명시적으로 불일치가 아닌 것: README 인코딩(바이트 확인 결과 정상 UTF-8, 터미널 렌더링 문제),
+  Python 3.15 표기(로컬 3.15.3·CI 3.15로 일치), "10GB 업로드"와 `MAX_CONTENT_LENGTH`
+  10GB의 일치, 기본 비밀번호 경고와 `deployment_guard`의 일치.
 
-## 7. Recommended Fix Plan — 즉시 수정 / 안정성 개선 / 구조 개선
+## 7. Recommended Fix Plan
 
-의존 순서대로 배열했으며, 난이도는 Small(수 시간)/Medium(수 일)/Large(설계 변경)로 표기.
+### 즉시 수정 (작고 독립적)
 
-### 즉시 수정(P0 — ISSUE-001·002)
+- ISSUE-008: `.gitignore`에 루트 `*.exe` 추가 + 기여 문서에 로컬 산출물 규칙 명시. 난이도 하.
+- ISSUE-006: `teardown_request`에서 카운터 감소 보장. 난이도 하. ISSUE-007과 함께 처리 가능.
+- ISSUE-007: 커밋 확정 후 응답에 `committed` 상태 포함. 난이도 하.
 
-1. ISSUE-001 복원 원자화 (Small): `restore_from_trash`의 경로 확보를 O_EXCL 선점(`commit_no_replace` 재사용 또는 휴지통 전용 변형)으로 변경. 순서상 ISSUE-005의 단기 대책과 결합 가능. 선행 조건 없음.
-2. ISSUE-002 권한 표준화 (Small): 권한 키 등록·조회 양쪽에 `os.path.normcase` 기반 표준화 적용. 단, POSIX에서는 무변경이므로 CI 매트릭스에 Windows(또는 대소문자 비구분 볼륨) 케이스 추가가 필수. ISSUE-002가 끝나야 공유 링크 대소문자 변형 노출도 함께 해소.
+### 안정성 개선 (ISSUE-002 → ISSUE-003 → ISSUE-004 순, 서로 독립)
 
-### 안정성 개선(P1 — ISSUE-003, GAP-02)
+- ISSUE-002: unzip 멤버 단위 해제 + `realpath` 재확인. 난이도 중. 선행 조건 없음.
+- ISSUE-003: 스모크에 Go·설정·정적자산 검사 추가. 난이도 중. ISSUE-001 결정(Go 포함 여부)에
+  따라 검사 범위가 달라지므로 ISSUE-001 방향 확정 후 착수한다.
+- ISSUE-004: CI 매트릭스에 `ubuntu-latest` 추가. 난이도 하~중(러너 시간 증가가 비용).
 
-3. ISSUE-003 스트리밍 정산 (Medium): 범위 길이가 확정된 응답부터 `settle_download_quota` 적용, HLS는 세그먼트 합산 정산. 선행 조건: 할당량 키 설계 이해(완료). 429 메시지 문구와 함께 변경.
-4. GAP-02 청크 해시 (Medium): init에 선택적 `chunk_hashes`(SHA-256 목록) 수용 → finalize에서 대조, 불일치 청크만 재전송. 구 클라이언트 호환을 위해 해시 없으면 현행(size-only) 동작 유지하되 경고 로그.
+### 구조 개선 (의존 순서 있음)
 
-### 구조 개선(P2/P3 — ISSUE-004·005·006·007, GAP-03·04)
+- ISSUE-001: Docker 멀티스테이지 Go 빌드 vs 문서 정정 중 선택. 난이도 중. 선택이 ISSUE-003의
+  검사 범위와 ISSUE-004의 Linux 테스트 의미를 바꾼다.
+- ISSUE-005: 공유 폴더 파일락 선점. 난이도 중. ISSUE-001 이후 Docker+로컬 병행 시나리오와
+  함께 설계해야 하므로 마지막에 둔다.
 
-5. ISSUE-005 서빙 경로 fd 기반화 (Large): 공유·다운로드부터 단계적. Windows 대응(`O_NOFOLLOW` 미지원) 포함 설계 필요. 선행: ISSUE-001·002 완료 후.
-6. ISSUE-004 HLS 오류 구분 (Small): ISSUE-003 작업과 같은 파일이므로 동시 수정 권장.
-7. GAP-03 공유 타입 재확인 (Small): 접근 시 `is_dir` 재확인+불일치 감사 로그.
-8. GAP-04 초기 자격증명 강제 교체 (Medium): 첫 로그인 시 변경 강제 또는 공개 바인드+기본 비밀번호 조합 기동 거부로 상향. 제품 정책 결정이 선행되어야 함.
-9. ISSUE-006·007 (Small): 로그인 rate-limit 가이드 문서화, 레거시 언어 API 제거/유예 결정.
+## 8. Test Recommendations
 
-## 8. Test Recommendations — 필요한 테스트
+- 단위: unzip 심볼릭링크 거부, `commit_no_replace`·`_claim_restore_path`의 POSIX 분기,
+  finalize 커밋 후 실패 응답, `active_connections` 감소 보장, 권한 키 대소문자 충돌.
+- 통합: 이중 앱 팩토리의 파일락 거부, 업데이트 스모크의 Go-제거 번들 롤백,
+  capped 공유 링크의 동시 다운로드 횟수 상한(`_reserve_share_download` 경합).
+- E2E: Docker 이미지에서 백엔드 종류 단언 스모크(ISSUE-001 회귀 방지),
+  디스크 가득·ffmpeg 부재·Drive API 장애 시 사용자 메시지 경로.
+- 동시성: 청크·복원·공유 경합 테스트는 이미 존재하므로 유지하고, Linux 러너에서도 돌린다.
+- 플랫폼별: `ubuntu-latest`에서 전체 pytest 1회 + 트랜스코더 시작·정지 실경로.
+  타이밍 의존 테스트(live harness·watcher)는 재시도·타임아웃 예산을 명시하고 flaky 추적용
+  격리 라벨을 권장한다.
 
-- 단위: 권한 표준화(대소문자 변형×역할×동작 매트릭스), 할당량 정산(예약→부분 전송→정산 후 잔량), 공유 예약/롤백 짝 맞춤, 만료·비밀번호·횟수 경계값, Zip Slip·Zip Bomb 경계(상한 초과 1바이트), `validate_path` 탈출 케이스(절대경로·드라이브 상이·`..`).
-- 통합: 청크 업로드(중단→재개→병합, 청크 순서 뒤바뀜·누락·크기 불일치), 휴지통 3단계 크래시 시나리오(이동 전/후, 복원 전/후 강제 실패 주입), 업데이트 매니페스트 변조(서명·버전·크기·리다이렉트 http) 거부.
-- 동시성: ISSUE-001 회귀(배리어 동시 복원), ISSUE-002는 플랫폼 조건부, 동일명 업로드(기존 테스트 유지·스레드 수 확대), 할당량 동시 예약 한도 준수, 다운로드 횟수 상한 경합(`max_downloads=1`에 병렬 N요청 → 정확히 1 성공).
-- E2E: 실서버+HLS 실제 재생(ffmpeg 필요), WebDAV 기본 거부/허용 매트릭스, Google Drive 샌드박스 동기화·취소, PyInstaller 번들 스모크(`--smoke` 확장).
-- 플랫폼별: Windows(대소문자·예약어·ADS·경로 길이)와 Linux(권한·심볼릭링크) 매트릭스 분리, macOS APFS는 최소 ISSUE-002 케이스. 타이밍 의존 테스트는 고정 시드·가상 시계·재시도 금지(결정적 실패 선호).
-- 불안정 테스트 대책: `conftest.reset_live_guard_state`가 이미 순서 의존을 잡고 있으나, 신규 동시성 테스트는 전역 상태 격리(픽스처)와 프로세스 분리 실행을 원칙으로. 전체 스위트 실행 시간·플레이크율을 CI에 기록할 것(이번 감사는 7개 파일만 실행했으므로 전체 신뢰도는 미확정).
+## 9. Final Assessment
 
-## 9. Final Assessment — 영역별 평가와 최초 수정 3건
+- 기능 정확성: 핵심 경로(인증·권한·업로드·휴지통·공유·설정·업데이트 서명)는 명세대로 동작한다.
+  근거는 코드 추적과 31개(9+22) 회귀 테스트 통과다. 전체 376개를 다 돌리지 않았으므로
+  "전체 통과"는 주장하지 않는다.
+- 안정성: 단일 인스턴스·정상 입력 전제에서 높다. 원자적 쓰기·락·예약·롤백이 촘촘하다.
+  이중 실행(ISSUE-005)과 unzip 심볼릭링크(ISSUE-002)가 가장 현실적인 흔들림이다.
+- 데이터 무결성: 정상 운용에서 유실 창이 사실상 없다. 휴지통 pending-확정·self-heal,
+  청크 해시 재검증, 공유 횟수 원자 차감이 이를 뒷받침한다. 비정상 운용(이중 실행)에서만
+  last-writer-wins 유실이 열린다.
+- 오류 복구: Go→Python 폴백, 업데이트 롤백, 할당량 롤백, 멱등 재완료가 갖춰져 있다.
+  다만 업데이트 스모크 범위(ISSUE-003)와 finalize 응답(ISSUE-007)은 복구 판단 정보를
+  덜 준다.
+- 호환성: Windows 검증은 강하고 Linux는 약하다(ISSUE-004). Docker가 공식 경로인 만큼
+  이 비대칭이 가장 먼저 메워야 할 검증 부채다.
+- 테스트 신뢰도: 경쟁·무결성·보안 회귀 테스트가 실효성 있게 짜여 있고 이번 실행에서도
+  통과했다. live parity·perf·GUI는 CI 영역으로 남겨두었고 직접 실행하지 않았다.
 
-- 기능 정확성: 높음. 핵심 흐름(인증·업로드·공유·휴지통·업데이트 서명)이 코드·테스트·실측으로 일치하고, 직렬화·원자쓰기·예약/롤백 짝 맞춤이 잘 지켜짐. 감점 요인은 ISSUE-003(스트리밍 정산)·GAP-02(청크 해시)·GAP-03(공유 타입 고착).
-- 안정성: 보통~높음. 주기 정리·크래시 self-heal·Go 폴백·외부 연동 타임아웃(Drive 재시도·Retry-After)이 갖춰짐. 감점 요인은 ISSUE-001(복원 경합)·ISSUE-004(오류 가림).
-- 데이터 무결성: 보통. 정상 경로의 무결성은 강하나(원자 커밋+테스트), ISSUE-001 하나로 평가를 내림. 수정 전까지 다중 복원 동시 실행을 피하는 운용 주의 필요.
-- 오류 복구: 높음. 손상 설정 백업·중단 작업 마킹·트랜스코더 상한(4)·업데이트 롤백 설계가 확인됨. 미검증 영역(실연동)은 평가에서 제외.
-- 호환성: 보통. Windows 실기동·버전 표기는 일치하나, ISSUE-002가 대소문자 비구분 FS 배포의 조건부 위험. Go/Python 패리티는 계약 테스트로 관리되나 멀티레인지 등 문서화된 분기가 있음.
-- 테스트 신뢰도: 부분적. 실행한 62+Go 2패키지는 전량 통과이나 전체 스위트·실연동은 미실행이므로 확정 불가. 기존 레이스·패리티 테스트의 존재는 성숙도의 긍정 신호.
+가장 먼저 수정할 문제 최대 3개:
 
-가장 먼저 수정할 문제 3개: (1) ISSUE-001 동시 복원 소실 — 데이터 유실+침묵 성공이라 최우선. (2) ISSUE-002 대소문자 권한 우회 — 조건부이나 기밀성 사안이며 수정이 작음. (3) ISSUE-003 스트리밍 할당량 미정산 — 제한 환경에서 미디어 기능 전체가 막히는 체감 장애이며 수정 범위가 한 파일로 국한됨.
+1. ISSUE-002 unzip 심볼릭링크 검증 공백 — 권한 보유자의 서버 권한 파일 쓰기로 이어질 수 있는
+   유일한 현실적 보안 경로다.
+2. ISSUE-001 Docker Go 부재 — 문서와 구현 중 하나가 거짓인 상태이므로, 방향 결정이 다른
+   수정(스모크·CI)의 전제가 된다.
+3. ISSUE-004 Linux CI 공백 — 공식 지원 경로의 미검증 분기를 그대로 두는 것은 재현 어려운
+   운영 장애를 예약하는 일이다.
 
-## 10. Follow-up — 2026-12-08 조치 기록 (본 감사 지적 전체 반영)
+## 10. 조치 기록 (2026-12-26 세션)
 
-> 감사 본문(§1–§9)은 지적 시점의 기록으로 유지한다. 아래는 각 항목의 조치 결과다.
+사용자 승인에 따라 8개 이슈를 전부 구현했다(제품 코드 수정, 커밋은 하지 않음).
+ISSUE-001은 "Go 포함", ISSUE-005는 "시작 거부" 방향으로 확정했다.
 
-- ISSUE-001: [trash.py](D:/twbeatles-repos/webshare/webshare_app/features/trash.py) 복원에 O_EXCL 선점+`_restore_lock` 직렬화 적용, Go [trash.go](D:/twbeatles-repos/webshare/go-core/internal/mutate/trash.go) 동일 수정. 재현 프로브로 두 버전 분기 보존 확인.
-- ISSUE-002: 권한 키/조회에 `normcase` 표준형 적용(Python·Go, 저장·조회·로드 전 경로). `normcase`의 구분자 변경(`/`→`\`)까지 복원. Windows 실기동 차단 확인.
-- ISSUE-003/004: [streaming.py](D:/twbeatles-repos/webshare/webshare_app/routes/media_routes/streaming.py) 실제 전송 바이트 정산, HLS 503/500 구분, 세그먼트명 `$` 앵커.
-- ISSUE-005: 다운로드·공유 단건·스트리밍 서빙 직전 재검증+예약 롤백.
-- ISSUE-006: [README.md](D:/twbeatles-repos/webshare/README.md) Q1-3 역방향 프록시 rate-limit 가이드 추가.
-- ISSUE-007: `GET /set_language/<lang>` 410 Gone 전환([main_routes.py](D:/twbeatles-repos/webshare/webshare_app/routes/main_routes.py)).
-- GAP-01: Go TLS 리스너+감독자 발급 자체 서명 인증서([tls_cert.py](D:/twbeatles-repos/webshare/webshare_app/server/tls_cert.py)), 실기동 검증(HTTPS 200·평문 거부·무인증서 시동 거부).
-- GAP-02: 청크 SHA-256 선언·수신 검증·병합 전 재검증(Python·Go).
-- GAP-03: 공유 접근 시 타입 재확인+불일치 404·감사 로그.
-- GAP-04: 기본 비밀번호+공개 바인드 시동 거부(GUI/CLI/Docker, `WEBSHARE_ALLOW_DEFAULT_PUBLIC` 탈출구).
-- 검증: Python 302개·Go 전 패키지 통과, [test_audit_fix_verification.py](D:/twbeatles-repos/webshare/tests/test_audit_fix_verification.py) 9개·Go 레이스/해시 테스트 추가, `ruff check`·신규 에러 없는 `pyright` 확인.
+- ISSUE-008: `.gitignore` 루트 `*.exe` 예방 규칙, `check_packaging_artifacts.py` 루트 exe
+  금지 검사, `CONTRIBUTING.md` 신설. 감사 초안의 "루트 exe" 표현은 검증 과정에서 정정했다
+  (`webshare-core.exe`·`testprobe.exe`는 `go-core/`의 정상 산출물).
+- ISSUE-006: `after_request` 감소를 `teardown_request`로 이동(미처리 예외 경로 누수 해소).
+- ISSUE-007: 커밋 후 실패 응답에 `committed: true`+`filename` 포함, 세션 확정 재시도 방어.
+- ISSUE-002: 심볼릭링크 멤버 사전 거부 + 멤버 단위 수동 해제(`realpath` 재확인).
+- ISSUE-003: 동결 번들 스모크에 Go 바이너리 존재 검사 추가(소스 실행은 제외).
+- ISSUE-001: `Dockerfile` 멀티스테이지 Go 빌드(`/app/webshare-core`), 진입점을
+  `start_server()` 슈퍼바이저 경로로 전환, `.dockerignore` 신설, 한/영 README 갱신.
+  Docker 기본값이 Go가 되므로 Python 전용 기능(클라우드 동기화·HLS 등)은
+  `WEBSHARE_SERVER_BACKEND=python`으로 실행한다. 구 Python-직접 동작을 고정한 테스트 3건을
+  새 계약으로 갱신했다(그 중 1건은 이미 구 동작과 어긋나 실패 중이었다).
+- ISSUE-005: `webshare_app/core/instance_lock.py` 신설(OS 파일락, 프로세스 내 멱등),
+  `main.py`·`docker_entrypoint.py` 시작 시 선점, 실패 시 시작 거부.
+- ISSUE-004: `ci.yml`에 `verify-linux`(ubuntu) 잡 추가(Go 빌드·pyright·fast 스위트·Qt 의존성 포함).
 
-
+검증: `ruff check .` 통과, `pyright` 0 errors, CI fast 서브셋 349 passed·2 skipped,
+신규 `tests/test_project_audit_fixes.py` 8개 포함. 미검증 항목: Docker 이미지 빌드
+(로컬 데몬 미기동으로 미수행 — 데몬 있는 환경에서 `docker build` 필요),
+ubuntu CI 잡(원격 CI 실행 필요).

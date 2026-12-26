@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from urllib.parse import quote
 
 import pytest
@@ -19,6 +20,7 @@ from config import (
     APP_VERSION,
     MAX_CHUNK_UPLOAD_SIZE,
     SHARE_LINKS,
+    ConfigData,
     conf,
     share_links_lock,
 )
@@ -648,17 +650,10 @@ def test_start_server_wait_ready_reports_bind_failure(monkeypatch):
     assert "포트" in server.get_server_startup_error()
 
 
-def test_docker_entrypoint_uses_composed_wsgi_path(monkeypatch):
-    wrapped_wsgi_app = object()
-    captured = {"served": False}
-
-    class _DummyServer:
-        def serve_forever(self):
-            captured["served"] = True
-            return None
-
-        def server_close(self):
-            return None
+def test_docker_entrypoint_uses_supervisor_path(monkeypatch, tmp_path):
+    """ISSUE-001: Docker goes through start_server (Go-first), not direct make_server."""
+    captured = {}
+    stopped = {"called": False}
 
     class _NoopThread:
         def __init__(self, *args, **kwargs):
@@ -667,45 +662,61 @@ def test_docker_entrypoint_uses_composed_wsgi_path(monkeypatch):
         def start(self):
             return None
 
+    class _InterruptEvent:
+        def wait(self):
+            raise KeyboardInterrupt()
+
     monkeypatch.setattr(
         docker_entrypoint, "cleanup_upload_temp_dirs", lambda _folder: 0
     )
     monkeypatch.setattr(docker_entrypoint, "ensure_runtime_initialized", lambda: None)
     monkeypatch.setattr(docker_entrypoint, "start_periodic_cleanup", lambda: None)
+    monkeypatch.setattr(docker_entrypoint, "stop_periodic_cleanup", lambda: None)
     monkeypatch.setattr(
         docker_entrypoint.atexit, "register", lambda *_args, **_kwargs: None
     )
+    monkeypatch.setattr(docker_entrypoint.threading, "Thread", _NoopThread)
+    monkeypatch.setattr(docker_entrypoint.threading, "Event", lambda: _InterruptEvent())
+
+    def _fake_start_server(wait_ready=False, timeout=5.0):
+        captured["wait_ready"] = wait_ready
+        captured["timeout"] = timeout
+        return True
+
+    monkeypatch.setattr(docker_entrypoint, "start_server", _fake_start_server)
     monkeypatch.setattr(
         docker_entrypoint,
-        "build_composed_wsgi_app",
-        lambda: (object(), wrapped_wsgi_app),
+        "get_server_bind_info",
+        lambda: {"backend": "go", "host": "127.0.0.1", "port": 5010, "proto": "http"},
     )
-    monkeypatch.setattr(docker_entrypoint.threading, "Thread", _NoopThread)
 
-    def _fake_make_server(host, port, app, threaded=True):
-        captured["host"] = host
-        captured["port"] = port
-        captured["app"] = app
-        captured["threaded"] = threaded
-        return _DummyServer()
+    def _fake_stop_server(*args, **kwargs):
+        stopped["called"] = True
+        return True
 
-    monkeypatch.setattr(docker_entrypoint, "make_server", _fake_make_server)
+    monkeypatch.setattr(docker_entrypoint, "stop_server", _fake_stop_server)
 
-    base = conf.get("folder")
-    monkeypatch.setenv("WEBSHARE_FOLDER", base)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    saved_config = dict(conf.config)
+    monkeypatch.setenv("WEBSHARE_FOLDER", str(shared))
     monkeypatch.setenv("WEBSHARE_HOST", "127.0.0.1")
     monkeypatch.setenv("WEBSHARE_PORT", "5010")
     monkeypatch.setenv("WEBSHARE_ADMIN_PASSWORD", "admin-secret")
     monkeypatch.setenv("WEBSHARE_GUEST_PASSWORD", "guest-secret")
     monkeypatch.setenv("WEBSHARE_SECRET_KEY", "docker-secret")
+    try:
+        docker_entrypoint.main()
+        assert verify_password(conf.get("admin_pw"), "admin-secret")
+        assert verify_password(conf.get("guest_pw"), "guest-secret")
+        assert conf.get("secret_key") == "docker-secret"
+    finally:
+        # Raw restore (no conf.set): values are already hashed/stored form.
+        conf.config.update(cast("ConfigData", saved_config))
 
-    docker_entrypoint.main()
-
-    assert captured.get("app") is wrapped_wsgi_app
-    assert captured.get("served") is True
-    assert verify_password(conf.get("admin_pw"), "admin-secret")
-    assert verify_password(conf.get("guest_pw"), "guest-secret")
-    assert conf.get("secret_key") == "docker-secret"
+    assert captured.get("wait_ready") is True
+    assert stopped["called"] is True
+    assert (shared / ".webshare_instance.lock").is_file()
 
 
 def test_logger_tolerates_windowed_pyinstaller_without_console(monkeypatch):

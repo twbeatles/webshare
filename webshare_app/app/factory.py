@@ -227,8 +227,17 @@ def create_app():
             # ZIP/HLS 등 길이 미정 스트림은 라우트에서 수동 집계한다.
             if response.content_length:
                 STATS["bytes_sent"] += response.content_length
-            STATS["active_connections"] = max(0, STATS["active_connections"] - 1)
         return response
+
+    @app.teardown_request
+    def _teardown_active_connections(_exception):
+        # 미처리 예외로 after_request를 타지 않는 경우에도 감소를 보장한다
+        # (PROJECT_AUDIT ISSUE-006). 증가는 _global_before_request에서 1회만
+        # 수행되므로 teardown 1회와 균형을 이룬다.
+        from config import STATS, stats_lock
+
+        with stats_lock:
+            STATS["active_connections"] = max(0, STATS["active_connections"] - 1)
 
     @app.errorhandler(HTTPException)
     def _handle_http_exception(exc):

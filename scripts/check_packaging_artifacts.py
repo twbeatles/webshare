@@ -30,8 +30,28 @@ def spec_binaries(spec: Path) -> list[str]:
     return found
 
 
+def check_no_root_executables() -> list[str]:
+    """Ban build outputs at the repo root.
+
+    Regression guard (PROJECT_AUDIT ISSUE-008): a stale ``*.exe`` next to the
+    checkout would shadow ``find_binary()`` resolution (repo root is a lookup
+    candidate) and confuse smoke checks. The real Go outputs live under
+    ``go-core/`` (gitignored, required by the specs). CI runs on a fresh
+    checkout so this stays green there; locally it tells the developer to
+    move or delete the file.
+    """
+    failures = []
+    for candidate in sorted(REPO_ROOT.glob("*.exe")):
+        failures.append(
+            f"root build output not allowed: {candidate.name} "
+            "(delete it or move it under go-core/)"
+        )
+    return failures
+
+
 def main() -> int:
     failures: list[str] = []
+    failures.extend(check_no_root_executables())
     for spec in SPECS:
         if not spec.is_file():
             failures.append(f"{spec.name}: spec file missing")

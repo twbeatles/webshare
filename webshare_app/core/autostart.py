@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 VALUE_NAME = "WebSharePro"
@@ -22,8 +23,10 @@ def is_supported() -> bool:
     return sys.platform == "win32"
 
 
-def _winreg():
-    import winreg  # Windows-only stdlib module; resolved lazily for tests
+def _winreg() -> Any:
+    # Windows-only stdlib module; resolved lazily for tests. Any return keeps
+    # Linux pyright clean (typeshed guards winreg members to win32).
+    import winreg
 
     return winreg
 

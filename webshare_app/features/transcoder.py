@@ -91,7 +91,11 @@ class Transcoder:
             creationflags = 0
             popen_kwargs = {}
             if _is_windows():
-                creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+                # Windows-only flag; getattr keeps Linux pyright clean
+                # (same pattern as killpg/getpgid below).
+                creationflags = getattr(  # noqa: B009
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                )
             else:
                 popen_kwargs["start_new_session"] = True
 
